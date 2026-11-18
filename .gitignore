@@ -1,0 +1,22 @@
+# Secrets (ticket 00)
+.env
+.env.*
+!.env.example
+
+# Corpora and generated data stay private (ADR-0003)
+data/
+corpora/
+artifacts/
+models/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

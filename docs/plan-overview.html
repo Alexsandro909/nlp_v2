@@ -1,0 +1,497 @@
+<title>Paragraph Provenance Plan</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Layout: one reading column; the pipeline is a numbered vertical spine with phase cards hanging off it. */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --fg: #1b2230;
+  --muted: #5b6577;
+  --line: #dde1e8;
+  --accent: #2f4fb3;
+  --accent-soft: #e6ebfa;
+  --human: #18805f;
+  --human-soft: #e2f3ec;
+  --claude: #b4610f;
+  --claude-soft: #fbeedd;
+  --gpt: #7140b8;
+  --gpt-soft: #efe7fa;
+  --inc: #6b7280;
+  --inc-soft: #eceef2;
+  --warn: #a8361f;
+  --warn-soft: #fbe9e4;
+  --font-display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12161e; --surface: #1a202b; --fg: #e6e9ef; --muted: #9aa3b4; --line: #2c3442;
+    --accent: #8ea6f2; --accent-soft: #232d48;
+    --human: #5cc9a1; --human-soft: #17322a;
+    --claude: #f0a457; --claude-soft: #3a2a17;
+    --gpt: #b994f0; --gpt-soft: #2d2440;
+    --inc: #a2a9b6; --inc-soft: #262c37;
+    --warn: #f08a72; --warn-soft: #3a211b;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12161e; --surface: #1a202b; --fg: #e6e9ef; --muted: #9aa3b4; --line: #2c3442;
+  --accent: #8ea6f2; --accent-soft: #232d48;
+  --human: #5cc9a1; --human-soft: #17322a;
+  --claude: #f0a457; --claude-soft: #3a2a17;
+  --gpt: #b994f0; --gpt-soft: #2d2440;
+  --inc: #a2a9b6; --inc-soft: #262c37;
+  --warn: #f08a72; --warn-soft: #3a211b;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: var(--font-body); font-size: 16px; line-height: 1.6;
+}
+.wrap {
+  max-width: 960px; margin: 0 auto;
+  padding-block: 48px 80px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 56px;
+}
+h1, h2, h3 { font-family: var(--font-display); line-height: 1.2; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2rem, 5vw, 2.75rem); font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.5rem; font-weight: 600; }
+h3 { font-size: 1.05rem; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+.eyebrow {
+  font-family: var(--font-mono); font-size: 0.75rem; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--muted);
+}
+.stack { display: grid; gap: 16px; }
+.stack-sm { display: grid; gap: 8px; }
+.lede { font-size: 1.125rem; color: var(--muted); }
+code, .mono { font-family: var(--font-mono); font-size: 0.875em; }
+a { color: var(--accent); }
+
+/* Source chips */
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: var(--font-mono); font-size: 0.75rem; font-weight: 500;
+  padding: 2px 8px; border-radius: 4px; white-space: nowrap;
+}
+.chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.c-human { color: var(--human); background: var(--human-soft); }
+.c-claude { color: var(--claude); background: var(--claude-soft); }
+.c-gpt { color: var(--gpt); background: var(--gpt-soft); }
+.c-inc { color: var(--inc); background: var(--inc-soft); }
+.c-na { color: var(--muted); background: transparent; border: 1px dashed var(--line); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* Lesson callout */
+.lesson {
+  background: var(--warn-soft); border-radius: 8px; padding: 20px 24px;
+  display: grid; gap: 12px;
+}
+.lesson h3 { color: var(--warn); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px; }
+.stat { display: grid; gap: 2px; }
+.stat b { font-family: var(--font-display); font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+.stat span { font-size: 0.85rem; color: var(--muted); }
+
+/* Pipeline spine */
+.spine { display: grid; gap: 0; position: relative; }
+.phase {
+  display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 16px;
+  position: relative; padding-bottom: 28px;
+}
+.phase:not(:last-child)::after {
+  content: ""; position: absolute; left: 21px; top: 44px; bottom: 0;
+  width: 2px; background: var(--line);
+}
+.num {
+  width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-family: var(--font-display); font-weight: 700; font-size: 1rem;
+  background: var(--surface); border: 2px solid var(--accent); color: var(--accent);
+  position: relative; z-index: 1;
+}
+.phase.gate .num { background: var(--accent); color: var(--surface); }
+.card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+  padding: 18px 20px; display: grid; gap: 12px; min-width: 0;
+}
+.card .tag { font-family: var(--font-mono); font-size: 0.72rem; color: var(--muted); }
+.card ul { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; }
+.card li { max-width: 68ch; }
+.tier {
+  font-family: var(--font-mono); font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase;
+  padding: 1px 6px; border-radius: 3px; border: 1px solid var(--line); color: var(--muted);
+  justify-self: start;
+}
+.phase-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; justify-content: space-between; }
+
+/* Triplet illustration */
+.context {
+  background: var(--accent-soft); border-radius: 8px; padding: 14px 16px;
+  font-size: 0.9rem; display: grid; gap: 6px;
+}
+.context .eyebrow { color: var(--accent); }
+.triplet { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.para {
+  border-radius: 8px; padding: 14px 16px; font-size: 0.9rem; display: grid; gap: 8px;
+  border: 1px solid var(--line); background: var(--surface); min-width: 0;
+}
+.para.h { border-top: 3px solid var(--human); }
+.para.c { border-top: 3px solid var(--claude); }
+.para.g { border-top: 3px solid var(--gpt); }
+.para .meta { font-family: var(--font-mono); font-size: 0.72rem; color: var(--muted); }
+.arrow-down { text-align: center; color: var(--muted); font-family: var(--font-mono); font-size: 0.8rem; }
+
+/* Tables */
+.table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.875rem; min-width: 640px; }
+th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-family: var(--font-mono); font-size: 0.72rem; font-weight: 500; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+tr:last-child td { border-bottom: 0; }
+td.role { font-weight: 600; white-space: nowrap; }
+
+/* Matrix */
+.matrix { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.axis { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 6px; align-content: start; }
+.axis ul { margin: 0; padding-left: 1.1em; font-size: 0.9rem; }
+
+/* Gate checklist */
+.gate-list { display: grid; gap: 10px; counter-reset: g; margin: 0; padding: 0; list-style: none; }
+.gate-list li {
+  display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; align-items: start;
+  counter-increment: g;
+}
+.gate-list li::before {
+  content: counter(g, lower-roman); font-family: var(--font-mono); font-size: 0.8rem;
+  color: var(--accent); background: var(--accent-soft); border-radius: 4px;
+  text-align: center; padding: 2px 0;
+}
+
+/* Verdict flow */
+.flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: stretch; }
+.step { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 8px; align-content: start; }
+.step .eyebrow { color: var(--accent); }
+
+/* Mock output */
+.mock { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.mock-bar {
+  display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center;
+  padding: 12px 18px; border-bottom: 1px solid var(--line); font-size: 0.85rem;
+}
+.mock-body { padding: 18px; display: grid; gap: 12px; }
+.mp { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; padding: 10px 14px; border-radius: 6px; border-left: 4px solid transparent; font-size: 0.9rem; }
+.mp.h { border-left-color: var(--human); background: color-mix(in srgb, var(--human-soft) 55%, transparent); }
+.mp.c { border-left-color: var(--claude); background: color-mix(in srgb, var(--claude-soft) 70%, transparent); }
+.mp.i { border-left-color: var(--inc); background: color-mix(in srgb, var(--inc-soft) 60%, transparent); }
+.mp.n { border-left-color: var(--line); font-family: var(--font-display); font-weight: 600; }
+.mp .conf { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); text-align: right; white-space: nowrap; display: grid; gap: 4px; justify-items: end; }
+.disclaimer { font-size: 0.8rem; color: var(--muted); padding: 10px 18px; border-top: 1px solid var(--line); }
+.example-note { font-size: 0.8rem; color: var(--muted); font-style: italic; }
+
+/* Eval grid */
+.evals { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.eval { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; display: grid; gap: 8px; align-content: start; }
+.eval .what { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); }
+.eval.primary { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 24px; }
+.refs { display: grid; gap: 6px; font-size: 0.9rem; }
+.refs code { color: var(--accent); }
+footer { color: var(--muted); font-size: 0.85rem; border-top: 1px solid var(--line); padding-top: 20px; }
+
+@media (max-width: 480px) {
+  .mp { grid-template-columns: minmax(0, 1fr); }
+  .mp .conf { justify-items: start; text-align: left; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+
+<div class="wrap">
+
+  <header class="stack">
+    <span class="eyebrow">nlp_v2 · plan before /to-spec · 18 Nov 2026</span>
+    <h1>Paragraph Provenance Plan</h1>
+    <p class="lede">A tool that tells an academic integrity reviewer, paragraph by paragraph, whether a student's English prose was written by a Human, Claude, or ChatGPT, and how confident it is. This page walks the whole pipeline, from collecting text to the app a reviewer opens.</p>
+    <div class="chips" aria-label="Possible outcomes">
+      <span class="chip c-human">Human</span>
+      <span class="chip c-claude">Claude</span>
+      <span class="chip c-gpt">ChatGPT</span>
+      <span class="chip c-inc">Inconclusive</span>
+      <span class="chip c-na">Not assessed</span>
+    </div>
+  </header>
+
+  <section class="lesson" aria-labelledby="lesson-h">
+    <h3 id="lesson-h">What went wrong in v1, and the rule v2 follows</h3>
+    <p>v1's human text came from forum and doctor-Q&amp;A answers, and its AI text was assistant answers. The classifier learned "casual forum post vs polished assistant", not authorship. When real people wrote fresh answers, it called every one of them AI.</p>
+    <div class="stats">
+      <div class="stat"><b>96.2% → 95.9%</b><span>accuracy before vs after length matching. Length was not the shortcut</span></div>
+      <div class="stat"><b>49.9%</b><span>word-count-only baseline after matching (chance is 50%)</span></div>
+      <div class="stat"><b>I · you · just · don't</b><span>top "Human" features: forum register</span></div>
+    </div>
+    <p><strong>Rule for v2:</strong> human and AI text must come from the same writing situation, so the only thing left to tell them apart is who wrote them.</p>
+  </section>
+
+  <section class="stack" aria-labelledby="pipe-h">
+    <div class="stack-sm">
+      <span class="eyebrow">The pipeline</span>
+      <h2 id="pipe-h">From corpus to Verdict, in order</h2>
+    </div>
+
+    <div class="spine">
+
+      <div class="phase">
+        <div class="num">1</div>
+        <div class="card">
+          <div class="phase-head"><h3>Collect Known-human text</h3><span class="tier">must</span></div>
+          <p>Only free corpora written before November 2022, so the Human label can be trusted. The main population is Asian L2 writers, with a native control so the model can't learn "fluent means AI".</p>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>Corpus</th><th>Role</th><th>Writers</th><th>Why</th></tr></thead>
+              <tbody>
+                <tr><td class="role">PELIC</td><td>Train · L2</td><td>EAP coursework, many East Asian L1s, 2006–12</td><td>Coursework register, prompts included, paragraphs kept</td></tr>
+                <tr><td class="role">ELLIPSE</td><td>Train · L2</td><td>US English-learner essays</td><td>L2 volume, CC BY 4.0, paragraphs intact</td></tr>
+                <tr><td class="role">LOCNESS + BAWE-L1</td><td>Train · native control</td><td>Native-English students</td><td>Stops "fluent = AI" from becoming the signal</td></tr>
+                <tr><td class="role">ICNALE</td><td>Evaluation only</td><td>2,800 college writers, 10 Asian countries, plus native controls</td><td>The False-accusation gate. Only 2 prompts and no redistribution, so it never trains</td></tr>
+                <tr><td class="role">Volunteers (5)</td><td>Smoke test only</td><td>Real people's own documents</td><td>Catches v1-style total failure; too few to prove a rate</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="num">2</div>
+        <div class="card">
+          <div class="phase-head"><h3>Segment and normalize, the same way for every Source</h3><span class="tier">must</span></div>
+          <ul>
+            <li>Split each Document into blocks on line breaks. Headings, reference entries, bullet items and block quotes become <span class="chip c-na">Not assessed</span> and are never trained on.</li>
+            <li>Strip anonymization tokens (<code>Generic_Name</code>, <code>ANON_NAME_n</code>, <code>@PERSON</code>). AI text never contains them, so they would leak the label.</li>
+            <li>Remove markdown, normalize quotes, dashes and whitespace. We give up the em-dash signal rather than learn "corpus vs API".</li>
+            <li>One normalizer, applied identically to Human, Claude and ChatGPT text.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="num">3</div>
+        <div class="card">
+          <div class="phase-head"><h3>Generate Matched triplets</h3><span class="tier">must</span></div>
+          <p>For each Human Paragraph, Claude and ChatGPT get the same Writing context (the assignment prompt plus the paragraphs before it) and the same target length, and write the next paragraph. All three share topic, position, genre and length.</p>
+          <div class="context">
+            <span class="eyebrow">Writing context (illustrative)</span>
+            <span><b>Prompt:</b> Should university students take part-time jobs? Use reasons and examples.</span>
+            <span><b>Preceding ¶:</b> Many students in my country work in cafés while studying… · <b>Target:</b> 70 words</span>
+          </div>
+          <div class="arrow-down">↓ same context, same length ↓</div>
+          <div class="triplet">
+            <div class="para h">
+              <span class="chip c-human">Human</span>
+              <span>However I think the job can make students too tired. My friend worked every night in convenience store and his grade became worse, so he must repeat one subject. Money is important but study is the main reason we come to university…</span>
+              <span class="meta">PELIC · original next paragraph</span>
+            </div>
+            <div class="para c">
+              <span class="chip c-claude">Claude</span>
+              <span>On the other hand, long working hours can quietly erode academic performance. A friend of mine took night shifts at a convenience store, and within a semester his grades had slipped enough that he had to retake a course…</span>
+              <span class="meta">model × prompt style × temperature from manifest</span>
+            </div>
+            <div class="para g">
+              <span class="chip c-gpt">ChatGPT</span>
+              <span>However, part-time work also has clear drawbacks. When students work late shifts, they often lack the energy to focus in class. For example, a classmate of mine who worked nights saw his grades drop and had to repeat a subject…</span>
+              <span class="meta">model × prompt style × temperature from manifest</span>
+            </div>
+          </div>
+          <p class="example-note">Example text written for this page to show the shape of a triplet. It is not from the dataset.</p>
+          <div class="matrix">
+            <div class="axis">
+              <span class="eyebrow">Models</span>
+              <ul><li>Claude: Haiku 5.5 + Sonnet 5.5</li><li>ChatGPT: consumer default + mini</li><li>Held out: ~100 from Opus 5.5 and one other GPT version</li></ul>
+            </div>
+            <div class="axis">
+              <span class="eyebrow">5 Prompt styles</span>
+              <ul><li>Plain "next paragraph"</li><li>Undergrad persona</li><li>Humanize / avoid AI tells</li><li>Expand the student's notes</li><li>L2 persona, L1 drawn from ICNALE countries</li></ul>
+            </div>
+            <div class="axis">
+              <span class="eyebrow">Run</span>
+              <ul><li>Scripted Batch API jobs, no manual entry</li><li>Temperature sampled per item</li><li>Hard spend cap: US$20 total</li><li>Every item logged in the generation manifest</li></ul>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="num">4</div>
+        <div class="card">
+          <div class="phase-head"><h3>Audit and reject</h3><span class="tier">must</span></div>
+          <ul>
+            <li>Reject outputs with meta-text ("Here's the next paragraph:").</li>
+            <li>Reject outputs off target length by more than ±30%.</li>
+            <li>Reject outputs with high n-gram overlap with the real next paragraph, a sign the model memorized the corpus essay.</li>
+            <li>Manifest per item: model, prompt style, temperature, date, Writing-context ID, accept/reject reason.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="num">5</div>
+        <div class="card">
+          <div class="phase-head"><h3>Split without leakage</h3><span class="tier">must</span></div>
+          <ul>
+            <li>Every paragraph of one essay, plus its triplet counterparts, lands in the same split.</li>
+            <li>Grouped by writer <em>and</em> by prompt, so topic can't be memorized.</li>
+            <li>Held-out test slices: an unseen discipline, an unseen corpus, an unseen generation model.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase gate">
+        <div class="num">6</div>
+        <div class="card">
+          <div class="phase-head"><h3>Pilot (~300 triplets) and pre-registered gate</h3><span class="tier">must</span></div>
+          <p>Build a small pilot first and scale only if it passes. The gate is written down before any results are seen.</p>
+          <ol class="gate-list">
+            <li><span>Every confound baseline (length, register/readability, topic) scores ≤ 0.45 macro-F1 on 3 classes. Chance is 0.33.</span></li>
+            <li><span>TF-IDF beats the best confound baseline by ≥ 0.15 macro-F1.</span></li>
+            <li><span>The artifact audit finds no anonymization, markup or formatting token among the top features.</span></li>
+            <li><span>Native and L2 held-out humans show no gross False-accusation gap (more than 2× between groups).</span></li>
+          </ol>
+          <p>If it fails, fix the data, not the model, and rerun the pilot.</p>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="num">7</div>
+        <div class="card">
+          <div class="phase-head"><h3>Scale up the dataset</h3><span class="tier">should</span></div>
+          <p>Repeat phases 3–5 over the full training corpora (on the order of 3,000 triplets) within the same $20 cap and the same frozen rules.</p>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="num">8</div>
+        <div class="card">
+          <div class="phase-head"><h3>Train the model ladder</h3><span class="tier">must</span></div>
+          <div class="flow">
+            <div class="step"><span class="eyebrow">Rung 1</span><h3>Confound baselines</h3><p>Length, register/readability features, topic. These set the bar to beat.</p></div>
+            <div class="step"><span class="eyebrow">Rung 2</span><h3>TF-IDF + logistic regression</h3><p>Comparable to v1, fast, and its features are readable.</p></div>
+            <div class="step"><span class="eyebrow">Rung 3 · main</span><h3>DeBERTa-v3-base</h3><p>Fine-tuned on the RTX 4080 (12 GB). Sees only the paragraph's own text.</p></div>
+            <div class="step"><span class="eyebrow">Ablation</span><h3>Perplexity methods</h3><p>Binoculars-style, for comparison only. Low perplexity is what drives bias against L2 writers.</p></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="num">9</div>
+        <div class="card">
+          <div class="phase-head"><h3>Calibrate and decide in two stages</h3><span class="tier">must → should</span></div>
+          <div class="flow">
+            <div class="step"><span class="eyebrow">Stage 1 · per Paragraph</span><h3>Human vs AI</h3><p>Temperature-scaled probability. Below the threshold, or shorter than the minimum length, the Verdict is <span class="chip c-inc">Inconclusive</span>.</p></div>
+            <div class="step"><span class="eyebrow">Smoothing · per Document</span><h3>Neighbour scores</h3><p>AI paragraphs cluster, so neighbours' <em>scores</em> (never their text) adjust each paragraph. Trained on Spliced documents.</p></div>
+            <div class="step"><span class="eyebrow">Stage 2 · per Document</span><h3>Claude or ChatGPT</h3><p>Average the Claude-vs-ChatGPT log-odds over all AI-flagged paragraphs. A Document has at most one AI family.</p></div>
+          </div>
+          <ul>
+            <li>The Inconclusive threshold is tuned on held-out humans so the False-accusation rate stays ≤ 1%.</li>
+            <li>The minimum paragraph length is set from pilot data: the shortest length at which the cap is reachable. Median paragraphs are only 48–69 words.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="num">10</div>
+        <div class="card">
+          <div class="phase-head"><h3>Evaluate</h3><span class="tier">must → could</span></div>
+          <div class="evals">
+            <div class="eval primary">
+              <span class="what">Release gate · must</span>
+              <h3>ICNALE False-accusation rate</h3>
+              <p>≤ 1% at 95% confidence, which needs ≥ 300 independent writers with zero errors. Reported per country and for the native controls.</p>
+            </div>
+            <div class="eval">
+              <span class="what">Headline metric · must</span>
+              <h3>Margin over confound baselines</h3>
+              <p>Macro-F1 next to the gap over the best length, register or topic model, plus the held-out discipline, corpus and model slices.</p>
+            </div>
+            <div class="eval">
+              <span class="what">Document level · should</span>
+              <h3>Spliced documents</h3>
+              <p>Held-out human essays with k paragraphs swapped for one AI Source's counterparts, from k = 0 to all.</p>
+            </div>
+            <div class="eval">
+              <span class="what">Stress test · could</span>
+              <h3>AI-polished L2 writing</h3>
+              <p>"Fix my grammar" versions of human paragraphs. Never trained on. We report what Verdict they get and leave policy to the institution.</p>
+            </div>
+            <div class="eval">
+              <span class="what">Stress test · could</span>
+              <h3>Unseen models</h3>
+              <p>Held-out Opus 5.5 and GPT paragraphs. Shows whether "Claude" means the family or only the models we trained on.</p>
+            </div>
+            <div class="eval">
+              <span class="what">Smoke test · must</span>
+              <h3>Five volunteers</h3>
+              <p>Real people's own documents, read by hand. Catches total failure; can't prove a rate.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="num">11</div>
+        <div class="card">
+          <div class="phase-head"><h3>Deliver the reviewer app</h3><span class="tier">must</span></div>
+          <p>A local Gradio app. The reviewer pastes text or uploads <code>.txt</code> / <code>.docx</code> and gets every block highlighted with its Verdict and Confidence. No PDF input, because PDF extraction breaks paragraph boundaries.</p>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <section class="stack" aria-labelledby="mock-h">
+    <div class="stack-sm">
+      <span class="eyebrow">What the reviewer sees</span>
+      <h2 id="mock-h">One Document, one Verdict per block</h2>
+    </div>
+    <div class="mock" role="figure" aria-label="Example of the reviewer app output">
+      <div class="mock-bar">
+        <span><b>essay_week6.docx</b> · 5 blocks</span>
+        <span>AI family for this Document: <span class="chip c-claude">Claude</span> <span class="mono">0.81</span></span>
+      </div>
+      <div class="mock-body">
+        <div class="mp n"><span>Part-Time Jobs and University Life</span><span class="conf"><span class="chip c-na">Not assessed</span></span></div>
+        <div class="mp h"><span>Many students in my country work in cafés while studying. Some do it for money, but some for experience…</span><span class="conf"><span class="chip c-human">Human</span>0.93</span></div>
+        <div class="mp c"><span>On the other hand, long working hours can quietly erode academic performance. A friend of mine took night shifts…</span><span class="conf"><span class="chip c-claude">Claude</span>0.88</span></div>
+        <div class="mp i"><span>In short, it depends on the person.</span><span class="conf"><span class="chip c-inc">Inconclusive</span>too short</span></div>
+        <div class="mp h"><span>For me, I will work only in the summer holiday because during semester I need time for my assignment…</span><span class="conf"><span class="chip c-human">Human</span>0.90</span></div>
+      </div>
+      <div class="disclaimer">Evidence for review, not proof of authorship. The tool cannot recognize other AI models or text a student edited after using AI.</div>
+    </div>
+    <p class="example-note">Mock-up with example text and numbers. It is not real output.</p>
+  </section>
+
+  <section class="two" aria-label="Decisions and vocabulary">
+    <div class="stack">
+      <h2>Decisions on record</h2>
+      <div class="refs">
+        <span><code>ADR-0001</code> Context-matched generation on pre-2022 student prose</span>
+        <span><code>ADR-0002</code> Two-stage Verdict: AI family decided per Document</span>
+        <span><code>ADR-0003</code> Free corpora only; generated dataset stays private</span>
+        <span><code>docs/research/data-sources.md</code> Corpus licences, prior datasets, sample-size maths</span>
+      </div>
+    </div>
+    <div class="stack">
+      <h2>Vocabulary</h2>
+      <p>Every term on this page (Paragraph, Writing context, Matched triplet, Verdict, Inconclusive, Not assessed, False accusation, Prompt style, Spliced document) is defined in <code>GLOSSARY.md</code>.</p>
+      <p><strong>Still open:</strong> the stop date, which you'll call as we go, and checking current OpenAI pricing before the full run.</p>
+    </div>
+  </section>
+
+  <footer>Tiers: <b>must</b> is needed for a working, honest tool · <b>should</b> completes the design · <b>could</b> is added if time allows.</footer>
+</div>

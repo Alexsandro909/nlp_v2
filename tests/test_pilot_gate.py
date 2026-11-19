@@ -1,0 +1,57 @@
+import csv
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from paragraph_provenance.generation import GeneratedText
+from paragraph_provenance.pilot_gate import main
+from tests.support import ScriptedGenerator
+
+
+class PilotCommandTests(unittest.TestCase):
+    def test_command_builds_trains_and_reports_with_scripted_generator(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            pelic = root / "corpora" / "pelic" / "repo"
+            (pelic / "corpus_files").mkdir(parents=True)
+            prompts = ["Describe a repair.", "Discuss public transportation.", "Explain a recipe."]
+            with (pelic / "corpus_files" / "question.csv").open("w", newline="", encoding="utf-8") as file:
+                writer = csv.writer(file)
+                writer.writerow(("question_id", "stem"))
+                writer.writerows(enumerate(prompts, start=1))
+            with (pelic / "PELIC_compiled.csv").open("w", newline="", encoding="utf-8") as file:
+                writer = csv.writer(file)
+                writer.writerow(("answer_id", "anon_id", "L1", "semester", "class_id",
+                                 "question_id", "version", "text"))
+                for index, topic in enumerate(("fence", "bus", "pie"), start=1):
+                    writer.writerow((index, f"writer-{index}", "Japanese", "2011_fall", "w",
+                                     index, 1, f"I told my neighbor about the {topic}."))
+            generator = ScriptedGenerator({
+                f"PELIC:{essay}:0:{source}": GeneratedText(text, "2026-01-01")
+                for essay in range(1, 4)
+                for source, text in (
+                    ("Claude", "A neighbor offered assistance when asked for advice."),
+                    ("ChatGPT", "Our conversation started at the local community center."),
+                )
+            })
+            output = root / "artifacts" / "pilot"
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                status = main(
+                    ["--corpora-root", str(root / "corpora"), "--corpus", "pelic",
+                     "--output-dir", str(output)], generator=generator,
+                )
+            self.assertEqual(status, 0)
+            report_json = (output / "gate-report.json").read_text(encoding="utf-8")
+            self.assertEqual(stdout.getvalue(), report_json)
+            self.assertTrue((output / "dataset.json").is_file())
+            self.assertTrue((output / "models.pkl").is_file())
+
+            import json
+            report = json.loads(report_json)
+            test_metrics = report["evaluation"]["confound_macro_f1"]["test"]
+            self.assertEqual(set(test_metrics), {"length", "register_readability", "topic"})
+            self.assertEqual(set(report["evaluation"]["pilot_gate"]), {"i", "ii", "iii", "iv"})
+            self.assertEqual(report["evaluation"]["pilot_gate"]["iv"]["measured"]["status"], "missing-cohort")

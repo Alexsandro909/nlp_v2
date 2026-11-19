@@ -140,3 +140,47 @@ With the API keys and shared ledger configured, run the synthetic live check
 with `uv run python -m scripts.verify_batch_generation`. It runs provider
 jobs sequentially and includes a one-request Claude temperature rejection
 probe.
+
+## Pilot gate
+
+From the repository root, with the corpus credentials and Batch API keys
+configured, run:
+
+    uv run python -m paragraph_provenance.pilot_gate --ledger D:/Coding/Development-Phase/nlp_v2/artifacts/generation.sqlite3 --output-dir artifacts/pilot
+
+The command defaults to PELIC, ELLIPSE, PERSUADE and ICNALE under
+corpora/raw/. Use --corpora-root PATH for another corpus directory or
+repeat --corpus NAME to select readers. It samples whole Documents across
+corpora and cohorts with a fixed seed, targeting up to 300 candidate
+triplets before rejection. --target-triplets and --seed control the
+sample. Reuse the output directory and ledger when retrying the same inputs.
+
+The command freezes the dataset, trains TF-IDF and the length,
+register/readability, and topic baselines, and prints the same JSON it
+saves to gate-report.json. models.pkl contains the local trained scorers,
+dataset hash and settings. Load pickle files only from trusted sources.
+Macro-F1 and the margin over the strongest confound are reported by split.
+Repeat --eval-set NAME to include additional available named slices. The
+gate uses the held-out test set. A completed report exits successfully
+regardless of the measured result. Read the JSON passed field for the decision.
+
+The macro-F1 ceiling of 0.45, TF-IDF margin floor of 0.15, and writer-rate
+ratio ceiling of 2 are inclusive. The feature audit inspects the 20
+largest absolute TF-IDF coefficients per Source. Any recognized
+anonymization, markup or formatting token in that list fails rule (iii).
+The topic baseline uses assignment prompt, discipline and genre metadata
+and falls back to its intercept on bare text.
+
+Each writer contributes one trial per reported group. Any Claude or
+ChatGPT Verdict on that writer's Human Paragraphs in the group counts as
+one False accusation. Writer IDs are corpus-scoped. As described in
+ADR-0004, PERSUADE uses one essay per assumed writer. Other records without
+a writer ID also fall back to the essay ID. The report gives one-sided 95%
+Clopper-Pearson writer bounds and Paragraph-level counts and rates, with
+length bins of 1-49, 50-99 and 100+ words. The native-control cohort includes
+PERSUADE non-ELL and ICNALE ENS writers.
+
+Rule (iv) uses the larger writer rate divided by the smaller. Two zero
+rates pass as equal, one zero and one positive rate fail, and a missing
+cohort fails for lack of evidence. For a both-zero pilot result, interpret
+the two writer upper bounds alongside the observed rates.

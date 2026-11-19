@@ -55,6 +55,12 @@ class FrozenDataset:
     rejection_audit: tuple[GenerationEntry, ...]
     split_manifest: dict[str, Split]
 
+    def paragraphs_for(self, split: Split) -> tuple[ParagraphRow, ...]:
+        return tuple(
+            row for row in self.paragraphs
+            if not row["not_assessed"] and self.split_manifest[row["paragraph_id"]] == split
+        )
+
     @classmethod
     def load(cls, output_dir: Path) -> "FrozenDataset":
         payload = json.loads((output_dir / "dataset.json").read_text(encoding="utf-8"))
@@ -152,9 +158,11 @@ def build_dataset(
             continue
         rows.append(paragraph)
         for request, text in counterparts.get(triplet_id or "", []):
-            rows.append(ParagraphRow(
-                **(paragraph | {"paragraph_id": request.request_id, "text": text, "source": request.source})
-            ))
+            counterpart = paragraph.copy()
+            counterpart["paragraph_id"] = request.request_id
+            counterpart["text"] = text
+            counterpart["source"] = request.source
+            rows.append(counterpart)
 
     essay_splits = split_essays(documents)
     dataset = FrozenDataset(

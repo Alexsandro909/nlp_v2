@@ -23,10 +23,7 @@ def evaluate(
 ) -> EvaluationReport:
     macro_f1: dict[Split, float] = {}
     for split in eval_sets:
-        rows = [
-            row for row in frozen_dataset.paragraphs
-            if not row["not_assessed"] and frozen_dataset.split_manifest[row["paragraph_id"]] == split
-        ]
+        rows = frozen_dataset.paragraphs_for(split)
         if not rows:
             raise ValueError(f"Evaluation split {split!r} contains no Paragraphs.")
         scores = scorer.score([row["text"] for row in rows])

@@ -11,8 +11,10 @@ from paragraph_provenance.pelic import read_pelic
 class ScriptedGenerator:
     def __init__(self, outputs):
         self.outputs = outputs
+        self.requests = {}
 
     def generate(self, requests):
+        self.requests.update((request.request_id, request) for request in requests)
         return {request.request_id: self.outputs[request.request_id] for request in requests}
 
 
@@ -75,6 +77,12 @@ class WalkingSkeletonTests(unittest.TestCase):
         self.assertEqual(entry["writing_context_id"], "PELIC:1:0")
         self.assertEqual(entry["date"], "2026-01-01")
         self.assertEqual(entry["reason"], "accepted")
+
+        request = self.generator.requests["PELIC:1:1:Claude"]
+        self.assertEqual(request.writing_context.prompt, "Describe a repair.")
+        self.assertEqual(request.writing_context.preceding_paragraphs, ("We mended the wooden fence.",))
+        self.assertEqual(request.target_length, 5)
+        self.assertEqual(request.source, "Claude")
 
         replay = build_dataset(self.corpora, ScriptedGenerator({}), self.config)
         self.assertEqual(replay, dataset)

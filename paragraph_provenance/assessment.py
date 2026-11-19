@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal
 
 from .generation import AISource, Source
@@ -29,8 +28,8 @@ class BlockAssessment:
 @dataclass(frozen=True)
 class DocumentAssessment:
     blocks: tuple[BlockAssessment, ...]
-    ai_family: AISource | None
-    ai_family_confidence: float | None
+    ai_family: AISource | None = None
+    ai_family_confidence: float | None = None
     disclaimer: str = DISCLAIMER
 
 
@@ -42,13 +41,8 @@ def decide(score: ParagraphScore, settings: DecisionSettings) -> tuple[Source, f
     return "ChatGPT", score.p_ai * (1 - score.p_claude_given_ai)
 
 
-def assess(document: str | Path, scorer: Scorer, settings: DecisionSettings) -> DocumentAssessment:
-    """Assess pasted text or a UTF-8 text file."""
-    if isinstance(document, Path):
-        if document.suffix.lower() != ".txt":
-            raise ValueError("Assessment currently accepts pasted text and .txt files.")
-        document = document.read_text(encoding="utf-8-sig")
-
+def assess(document: str, scorer: Scorer, settings: DecisionSettings) -> DocumentAssessment:
+    """Assess the prose Paragraphs in pasted text."""
     blocks = segment(document)
     paragraphs = [normalize(block.text) for block in blocks if not block.not_assessed]
     if not paragraphs:
@@ -58,7 +52,6 @@ def assess(document: str | Path, scorer: Scorer, settings: DecisionSettings) -> 
         raise ValueError("Scorer must return one score per Paragraph.")
 
     results = []
-    ai_scores = []
     ordered_scores = iter(scores)
     for block in blocks:
         if block.not_assessed:
@@ -67,11 +60,4 @@ def assess(document: str | Path, scorer: Scorer, settings: DecisionSettings) -> 
         score = next(ordered_scores)
         verdict, confidence = decide(score, settings)
         results.append(BlockAssessment(block, verdict, confidence))
-        if verdict != "Human":
-            ai_scores.append(score.p_claude_given_ai)
-
-    if not ai_scores:
-        return DocumentAssessment(tuple(results), None, None)
-    mean_claude = sum(ai_scores) / len(ai_scores)
-    family = "Claude" if mean_claude >= 0.5 else "ChatGPT"
-    return DocumentAssessment(tuple(results), family, max(mean_claude, 1 - mean_claude))
+    return DocumentAssessment(tuple(results))

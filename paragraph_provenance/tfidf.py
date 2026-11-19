@@ -32,19 +32,13 @@ class _TfidfScorer:
 
 def train_tfidf(dataset: FrozenDataset) -> Scorer:
     """Fit on train and select regularization by validation macro-F1."""
-    train = [
-        row for row in dataset.paragraphs
-        if not row["not_assessed"] and dataset.split_manifest[row["paragraph_id"]] == "train"
-    ]
+    train = dataset.paragraphs_for("train")
     texts = [row["text"] for row in train]
     sources = [row["source"] for row in train]
     if set(sources) != set(SOURCES):
         raise ValueError("Training requires Paragraphs from all three Sources.")
 
-    has_validation = any(
-        not row["not_assessed"] and dataset.split_manifest[row["paragraph_id"]] == "validation"
-        for row in dataset.paragraphs
-    )
+    has_validation = bool(dataset.paragraphs_for("validation"))
     best_scorer = None
     best_f1 = -1.0
     for strength in (1.0, 0.1, 10.0) if has_validation else (1.0,):

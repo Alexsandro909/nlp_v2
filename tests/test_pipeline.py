@@ -78,3 +78,22 @@ class WalkingSkeletonTests(unittest.TestCase):
 
         replay = build_dataset(self.corpora, ScriptedGenerator({}), self.config)
         self.assertEqual(replay, dataset)
+
+    def test_evaluate_reports_hand_computed_macro_f1(self):
+        from paragraph_provenance.assessment import DecisionSettings
+        from paragraph_provenance.evaluation import evaluate
+        from paragraph_provenance.scoring import ParagraphScore
+        from test_assessment import StubScorer
+
+        dataset = build_dataset(self.corpora, self.generator, self.config)
+        scorer = StubScorer({
+            "We mended the wooden fence.": ParagraphScore(0.1, 0.5),
+            "Our neighbor brought spare nails.": ParagraphScore(0.1, 0.5),
+            "The damaged boards needed replacing.": ParagraphScore(0.9, 0.9),
+            "A simple repair improved safety.": ParagraphScore(0.9, 0.9),
+        })
+
+        report = evaluate(scorer, dataset, ("test",), DecisionSettings())
+
+        # F1 = 1 for Human, 2/3 for Claude, and 0 for ChatGPT.
+        self.assertAlmostEqual(report.macro_f1["test"], 5 / 9)

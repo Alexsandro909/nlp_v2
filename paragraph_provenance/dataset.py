@@ -14,7 +14,7 @@ from .generation import (
     AI_SOURCES, AISource, GeneratedText, GenerationFailure, GenerationRequest,
     Generator, PromptStyle, Source, Temperature, WritingContext,
 )
-from .splits import EvalSet, EvalSlice, SPLITS, Split, essay_key, split_essays
+from .splits import EvalSet, EvalSlice, Split, essay_key, split_essays
 from .text import normalize, segment
 
 
@@ -84,11 +84,12 @@ class FrozenDataset:
     test_slices: dict[EvalSlice, tuple[str, ...]] = field(default_factory=dict)
 
     def paragraphs_for(self, split: EvalSet) -> tuple[ParagraphRow, ...]:
-        if split in SPLITS:
-            members = {paragraph_id for paragraph_id, assigned in self.split_manifest.items()
-                       if assigned == split}
-        else:
-            members = set(self.test_slices.get(split, ()))
+        if split == "train" or split == "validation" or split == "test":
+            return tuple(
+                row for row in self.paragraphs
+                if not row["not_assessed"] and self.split_manifest[row["paragraph_id"]] == split
+            )
+        members = set(self.test_slices.get(split, ()))
         return tuple(
             row for row in self.paragraphs
             if not row["not_assessed"] and row["paragraph_id"] in members

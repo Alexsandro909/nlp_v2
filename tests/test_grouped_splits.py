@@ -8,7 +8,7 @@ from paragraph_provenance.dataset import DatasetConfig, build_dataset
 from paragraph_provenance.evaluation import evaluate
 from paragraph_provenance.generation import GeneratedText
 from paragraph_provenance.scoring import ParagraphScore
-from tests.support import StubScorer
+from tests.support import ScriptedGenerator, StubScorer
 
 
 def essay(corpus, essay_id, prompt, *, writer=None, text=None, version=None, role="train",
@@ -22,7 +22,7 @@ def essay(corpus, essay_id, prompt, *, writer=None, text=None, version=None, rol
     ))
 
 
-class Generator:
+class FixtureGenerator:
     def generate(self, requests):
         return {
             request.request_id: GeneratedText(
@@ -45,7 +45,7 @@ class GroupedSplitsTests(unittest.TestCase):
             essay("PERSUADE", "unknown", "four", role="eval-only"),
         ]
         with tempfile.TemporaryDirectory() as root:
-            dataset = build_dataset([documents], Generator(), DatasetConfig(Path(root)))
+            dataset = build_dataset([documents], FixtureGenerator(), DatasetConfig(Path(root)))
 
         self.assertEqual(dataset.split_exclusions["PELIC"]["first"], "superseded-draft")
         self.assertEqual(dataset.split_exclusions["PELIC"]["bridge"], "bridging-writer")
@@ -72,10 +72,10 @@ class GroupedSplitsTests(unittest.TestCase):
         ]
         with tempfile.TemporaryDirectory() as root:
             config = DatasetConfig(Path(root), held_out_corpus="Extra", held_out_discipline="history")
-            dataset = build_dataset([documents], Generator(), config)
-            self.assertEqual(build_dataset([reversed(documents)], None, config), dataset)
+            dataset = build_dataset([documents], FixtureGenerator(), config)
+            self.assertEqual(build_dataset([reversed(documents)], ScriptedGenerator({}), config), dataset)
             with self.assertRaisesRegex(ValueError, "Dataset inputs changed"):
-                build_dataset([documents[:-1]], None, config)
+                build_dataset([documents[:-1]], ScriptedGenerator({}), config)
 
         self.assertEqual(set(dataset.split_exclusions["PERSUADE"]), {"copy"})
         self.assertEqual(dataset.split_exclusion_counts["PERSUADE"], {"bridging-duplicate": 1})
@@ -100,3 +100,29 @@ class GroupedSplitsTests(unittest.TestCase):
         scorer = StubScorer({row["text"]: ParagraphScore(0.1, 0.5) for row in dataset.paragraphs})
         report = evaluate(scorer, dataset, (*expected, "unseen-model"), DecisionSettings())
         self.assertEqual(set(report.macro_f1), {*expected, "unseen-model"})
+
+    def test_build_removes_essay_bridges_between_linked_prompt_groups(self):
+        copy = "Local students proposed a new sports field for their school district."
+        documents = [
+            essay("PELIC", "original", "large", writer="shared", text=copy),
+            essay("PELIC", "same-prompt-copy", "large", text=copy),
+            essay("PELIC", "another", "large", writer="shared"),
+            essay("PELIC", "writer-bridge", "small", writer="shared"),
+            essay("PELIC", "other-writer", "small"),
+            essay("PELIC", "hash-bridge", "third", text=copy),
+            essay("PELIC", "unlinked", "third"),
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            dataset = build_dataset([documents], FixtureGenerator(), DatasetConfig(Path(root)))
+
+        self.assertEqual(dataset.split_exclusions["PELIC"], {
+            "writer-bridge": "bridging-writer", "hash-bridge": "bridging-duplicate",
+        })
+        retained = {}
+        for row in dataset.paragraphs:
+            essay_id = row["metadata"]["essay_id"]
+            retained.setdefault(essay_id, set()).add(dataset.split_manifest[row["paragraph_id"]])
+        self.assertEqual(retained, {
+            "original": {"train"}, "same-prompt-copy": {"train"}, "another": {"train"},
+            "other-writer": {"validation"}, "unlinked": {"test"},
+        })

@@ -1,4 +1,6 @@
 import csv
+import json
+from dataclasses import replace
 import tempfile
 import unittest
 from pathlib import Path
@@ -93,9 +95,58 @@ class WalkingSkeletonTests(unittest.TestCase):
         self.assertEqual(rejected, {key: value[1] for key, value in examples.items()})
         self.assertEqual(dataset.rejection_counts, {"meta_text": 1, "length": 2, "overlap": 1})
         self.assertEqual(dataset.incomplete_triplet_count, 4)
-        self.assertEqual(len(dataset.paragraphs), 6)
+        self.assertEqual({row["paragraph_id"] for row in dataset.paragraphs}, {
+            f"PELIC:3:{position}:{source}"
+            for position in (0, 1) for source in ("Human", "Claude", "ChatGPT")
+        })
+        self.assertEqual(dataset.incomplete_triplet_ids,
+                         ("PELIC:1:0", "PELIC:1:1", "PELIC:2:0", "PELIC:2:1"))
+        manifest = {e["request_id"]: e for e in dataset.generation_manifest}
+        for request_id, (_, reason) in examples.items():
+            self.assertFalse(manifest[request_id]["accepted"])
+            self.assertEqual(manifest[request_id]["reason"], reason)
         self.assertEqual(dataset.config["incomplete_triplet_rule"], "exclude")
         self.assertEqual(build_dataset(self.corpora, ScriptedGenerator({}), self.config), dataset)
+
+    def test_rejection_boundaries_and_short_overlap(self):
+        cases = [
+            ("Sure! apples pears oranges grapes melon", "meta_text"),
+            ("Certainly, apples pears oranges grapes melon", "meta_text"),
+            ("As an AI, apples pears oranges grapes melon", "meta_text"),
+            ("Here\u2019s the next paragraph: apples pears oranges grapes melon", "meta_text"),
+            ("Here is the next paragraph: apples pears oranges grapes melon", "meta_text"),
+            ("apples pears oranges grapes melon. Let me know if you need more.", "meta_text"),
+            ("He said sure! before leaving town today.", "accepted"),
+            ("She quoted here is the next paragraph: yesterday.", "accepted"),
+            ("They said let me know if it rains today.", "accepted"),
+        ]
+        for index, (text, expected) in enumerate(cases):
+            with self.subTest(text=text):
+                config = replace(self.config, output_dir=self.config.output_dir / str(index), length_tolerance=1)
+                self.generator.outputs["PELIC:1:0:Claude"] = GeneratedText(text, "2026-01-01")
+                dataset = build_dataset(self.corpora, self.generator, config)
+                entry = next(e for e in dataset.generation_manifest if e["request_id"] == "PELIC:1:0:Claude")
+                self.assertEqual(entry["reason"], expected)
+
+        doc = replace(self.corpora[0][0], text="Two words.")
+        outputs = {f"PELIC:1:0:{source}": GeneratedText("Two words.", "2026-01-01")
+                   for source in ("Claude", "ChatGPT")}
+        dataset = build_dataset(((doc,),), ScriptedGenerator(outputs),
+                                replace(self.config, output_dir=self.config.output_dir / "short"))
+        self.assertEqual([e["reason"] for e in dataset.generation_manifest], ["overlap", "overlap"])
+
+        doc = replace(doc, text="one two three four five six seven eight nine ten")
+        outputs = {f"PELIC:1:0:Claude": GeneratedText("a b c d e f g", "2026-01-01"),
+                   f"PELIC:1:0:ChatGPT": GeneratedText("a b c d e f g h i j k l m", "2026-01-01")}
+        dataset = build_dataset(((doc,),), ScriptedGenerator(outputs),
+                                replace(self.config, output_dir=self.config.output_dir / "bounds"))
+        self.assertTrue(all(e["accepted"] for e in dataset.generation_manifest))
+
+    def test_old_freeze_reports_incompatibility(self):
+        self.config.output_dir.mkdir()
+        (self.config.output_dir / "dataset.json").write_text(json.dumps({"input_hash": "old"}))
+        with self.assertRaisesRegex(ValueError, "incompatible freeze|inputs changed"):
+            build_dataset(self.corpora, self.generator, self.config)
 
     def test_generation_failures_leave_output_location_retryable(self):
         failed_ids = ("PELIC:1:0:Claude", "PELIC:2:1:ChatGPT")

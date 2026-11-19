@@ -49,7 +49,12 @@ class DatasetConfig:
     length_tolerance: float = 0.3
     overlap_ngram_size: int = 3
     overlap_threshold: float = 0.8
-    meta_text_patterns: tuple[str, ...] = (r"(?i)\bhere(?:'s| is) (?:(?:the|a|your) )?(?:next )?(?:paragraph|continuation)\s*:",)
+    meta_text_patterns: tuple[str, ...] = (
+        r"(?i)^\s*(?:sure|certainly)[!,.:]",
+        r"(?i)^\s*as an ai\b",
+        r"(?i)^\s*here(?:['\u2019]s| is) (?:(?:the|a|your) )?(?:next )?(?:paragraph|continuation)\s*:",
+        r"(?is)(?:^|[.!?]\s+|\n\s*)let me know if\b[^\n]*\s*$",
+    )
     incomplete_triplet_rule: str = "exclude"
 
 
@@ -74,6 +79,8 @@ class FrozenDataset:
     @classmethod
     def load(cls, output_dir: Path) -> "FrozenDataset":
         payload = json.loads((output_dir / "dataset.json").read_text(encoding="utf-8"))
+        if "config" not in payload:
+            raise ValueError("Incompatible freeze: dataset inputs changed. Choose a new output directory.")
         return cls(
             input_hash=payload["input_hash"],
             paragraphs=tuple(payload["paragraphs"]),
@@ -254,12 +261,14 @@ def _rejection_reason(raw: str, text: str, human: str, target: int, config: Data
     if any(re.search(pattern, raw) for pattern in config.meta_text_patterns):
         return "meta_text"
     length = len(text.split())
-    if length < target * (1 - config.length_tolerance) or length > target * (1 + config.length_tolerance):
+    if abs(length - target) > target * config.length_tolerance + 1e-9:
         return "length"
-    def ngrams(value: str) -> set[tuple[str, ...]]:
-        words = re.findall(r"\w+", value.casefold())
-        return {tuple(words[i:i + config.overlap_ngram_size]) for i in range(len(words) - config.overlap_ngram_size + 1)}
-    generated, original = ngrams(text), ngrams(human)
+    generated_words = re.findall(r"\w+", text.casefold())
+    original_words = re.findall(r"\w+", human.casefold())
+    n = min(config.overlap_ngram_size, len(generated_words), len(original_words))
+    def ngrams(words: list[str]) -> set[tuple[str, ...]]:
+        return {tuple(words[i:i + n]) for i in range(len(words) - n + 1)} if n else set()
+    generated, original = ngrams(generated_words), ngrams(original_words)
     if generated and len(generated & original) / len(generated) > config.overlap_threshold:
         return "overlap"
     return "accepted"

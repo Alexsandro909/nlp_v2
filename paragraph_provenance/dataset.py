@@ -15,7 +15,7 @@ from .generation import (
     Generator, PromptStyle, Source, Temperature, WritingContext,
 )
 from .splits import EssayKey, EvalSet, EvalSlice, Split, essay_key, split_essays
-from .text import normalize, segment
+from .text import PREPROCESSING_VERSION, normalize, segment
 
 
 class ParagraphRow(TypedDict):
@@ -244,7 +244,9 @@ def build_dataset(
     if generation_config is not None:
         settings["generation"] = generation_config
     settings = json.loads(json.dumps(settings))
-    fingerprint = json.dumps([settings, [asdict(doc) for doc in documents]], sort_keys=True)
+    fingerprint = json.dumps(
+        [PREPROCESSING_VERSION, settings, [asdict(doc) for doc in documents]], sort_keys=True
+    )
     input_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
     path = config.output_dir / "dataset.json"
     if path.exists():
@@ -279,7 +281,7 @@ def build_dataset(
         outcome = outcomes[request.request_id]
         context_id = request.writing_context.context_id
         text = normalize(outcome.text)
-        reason = _rejection_reason(outcome.text, text, human[context_id], request.target_length, config)
+        reason = _rejection_reason(text, human[context_id], request.target_length, config)
         if reason == "accepted":
             counterparts.setdefault(context_id, []).append((request, text))
         manifest.append(GenerationEntry(
@@ -353,9 +355,8 @@ def _load_matching(output_dir: Path, input_hash: str) -> FrozenDataset:
     return dataset
 
 
-def _rejection_reason(raw: str, text: str, human: str, target: int, config: DatasetConfig) -> str:
-    detection_text = raw.lstrip(" \t\r\n*_#>")
-    if any(re.search(pattern, detection_text) for pattern in config.meta_text_patterns):
+def _rejection_reason(text: str, human: str, target: int, config: DatasetConfig) -> str:
+    if any(re.search(pattern, text) for pattern in config.meta_text_patterns):
         return "meta_text"
     length = len(text.split())
     if abs(length - target) > target * config.length_tolerance + 1e-9:
@@ -369,4 +370,3 @@ def _rejection_reason(raw: str, text: str, human: str, target: int, config: Data
     if generated and len(generated & original) / len(generated) > config.overlap_threshold:
         return "overlap"
     return "accepted"
-

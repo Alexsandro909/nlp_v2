@@ -40,9 +40,9 @@ def segment(document: str) -> tuple[Block, ...]:
 
 def normalize(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
+    text = re.sub(r"!?\[([^]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"\b(?:Generic_\w+|ANON_\w+|STUDENT_\w+)\b|@[A-Za-z]+\d*|<[^>]*(?:anon|name|place)[^>]*>|\[(?:\*\*[^]]+\*\*|(?:anon|name|place)[^]]*)\]", "", text, flags=re.I)
     text = text.translate(str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-", "−": "-"}))
     text = re.sub(r"(?m)^\s*(?:#{1,6}\s+|>\s*|[-*+•]\s+|\d+[.)]\s+)", "", text)
-    text = re.sub(r"!?\[([^]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"[*_~`]", "", text)
     return " ".join(text.split())

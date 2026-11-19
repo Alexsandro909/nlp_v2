@@ -97,3 +97,23 @@ class WalkingSkeletonTests(unittest.TestCase):
 
         # F1 = 1 for Human, 2/3 for Claude, and 0 for ChatGPT.
         self.assertAlmostEqual(report.macro_f1["test"], 5 / 9)
+
+    def test_tfidf_trainer_produces_a_scorer_for_assessment_and_evaluation(self):
+        from paragraph_provenance.assessment import DecisionSettings, assess
+        from paragraph_provenance.evaluation import evaluate
+        from paragraph_provenance.tfidf import train_tfidf
+
+        dataset = build_dataset(self.corpora, self.generator, self.config)
+        scorer = train_tfidf(dataset)
+
+        assessment = assess("We stained the fence.\n\nThe stain dried overnight.", scorer, DecisionSettings())
+        report = evaluate(scorer, dataset, ("test",), DecisionSettings())
+
+        self.assertEqual(len(assessment.blocks), 2)
+        for block in assessment.blocks:
+            self.assertIn(block.verdict, {"Human", "Claude", "ChatGPT"})
+            self.assertIsNotNone(block.confidence)
+            self.assertGreaterEqual(block.confidence, 0)
+            self.assertLessEqual(block.confidence, 1)
+        self.assertGreaterEqual(report.macro_f1["test"], 0)
+        self.assertLessEqual(report.macro_f1["test"], 1)

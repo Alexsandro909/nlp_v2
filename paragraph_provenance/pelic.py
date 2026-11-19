@@ -24,7 +24,7 @@ def read_pelic(
 
     with compiled_csv.open(encoding="utf-8-sig", newline="") as file:
         for row in csv.DictReader(file):
-            period = row["semester"]
+            period = row.get("semester") or ""
             match = re.fullmatch(r"(\d{4})_(spring|summer|fall)", period)
             if match is None or int(match[1]) == 0 or (
                 int(match[1]) >= 2022 and period not in {"2022_spring", "2022_summer"}
@@ -40,7 +40,7 @@ def read_pelic(
                 writer_id_is_assumed=False,
                 essay_id=row["answer_id"],
                 prompt_id=prompt_id,
-                prompt=prompts.get(prompt_id or ""),
+                prompt=prompts.get(prompt_id or "") or None,
                 discipline=None,
                 genre=None,
                 l1=row["L1"] or None,

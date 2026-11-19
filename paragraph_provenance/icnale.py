@@ -44,7 +44,9 @@ def read_icnale(root: Path = RAW_CORPORA / "icnale") -> Iterator[KnownHumanDocum
             try:
                 text = archive.read(member, pwd=password.encode()).decode("utf-8-sig")
             except RuntimeError as error:
-                raise ValueError("ICNALE_ZIP_PASSWORD could not decrypt the Written Essays archive.") from error
+                raise ValueError(
+                    "ICNALE_ZIP_PASSWORD could not decrypt the Written Essays archive."
+                ) from error
             metadata = DocumentMetadata(
                 corpus="ICNALE",
                 writer_id=f"{group}_{writer_number}",
@@ -56,7 +58,7 @@ def read_icnale(root: Path = RAW_CORPORA / "icnale") -> Iterator[KnownHumanDocum
                 genre="argumentative",
                 l1="English" if native else None,
                 country=None if native else group,
-                collection_period="by 2020-12",  # v2.4 public release, before v2.6 corrections.
+                collection_period="2007–2013",  # Original WE collection, before v2.6 corrections.
                 role="eval-only",
                 draft_version=None,
                 native_control_group=classification if native else None,

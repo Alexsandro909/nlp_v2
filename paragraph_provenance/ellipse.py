@@ -39,7 +39,7 @@ def _read_essays(file: TextIO) -> Iterator[KnownHumanDocument]:
             genre="persuasive",
             l1=None,
             country="USA",  # Collection context, not writer nationality.
-            collection_period="by 2022-08-30",
+            collection_period="2018–2020 school years",
             role="train",
             draft_version=None,
             native_control_group=None,

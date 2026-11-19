@@ -55,7 +55,7 @@ def _read_essays(file: TextIO, seen: set[str]) -> Iterator[KnownHumanDocument]:
             genre="persuasive",
             l1=None,
             country="USA",  # Collection context, not writer nationality.
-            collection_period="by 2022-06",  # 2.0 adds annotations to the 1.0 essays.
+            collection_period="2010–2020",  # 2.0 adds annotations to the 1.0 essays.
             role=role,
             draft_version=None,
             native_control_group="non-ELL" if ell_status == "No" else None,

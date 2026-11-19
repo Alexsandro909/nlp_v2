@@ -135,3 +135,33 @@ class CorpusReaderTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "pre-November-2022"):
             list(read_icnale(self.root))
+
+    def test_pelic_preserves_drafts_with_missing_prompt_stems(self):
+        from paragraph_provenance.pelic import read_pelic
+
+        repo = self.root / "repo"
+        csv_file(repo / "PELIC_compiled.csv",
+                 ["answer_id", "anon_id", "L1", "semester", "question_id", "version", "text"], [
+                     ["A1", "S1", "Arabic", "2011_fall", "Q1", 1, ESSAY],
+                     ["A2", "S1", "Arabic", "2011_fall", "Q1", 3, ESSAY],
+                 ])
+        csv_file(repo / "corpus_files" / "question.csv", ["question_id", "stem"], [])
+        documents = self.assert_build_accepts(
+            read_pelic(root=self.root), {("PELIC", "A1"), ("PELIC", "A2")}
+        )
+        for essay, version in (("A1", 1), ("A2", 3)):
+            metadata = documents["PELIC", essay]
+            self.assertEqual(metadata["writer_id"], "S1")
+            self.assertEqual(metadata["prompt_id"], "Q1")
+            self.assertIsNone(metadata["prompt"])
+            self.assertEqual(metadata["draft_version"], version)
+
+    def test_pelic_refuses_unknown_or_unverified_semesters(self):
+        from paragraph_provenance.pelic import read_pelic
+
+        path = self.root / "PELIC_compiled.csv"
+        for semester in ("", "unknown", "2022_fall", "2023_spring"):
+            with self.subTest(semester=semester):
+                csv_file(path, ["answer_id", "semester", "text"], [["A1", semester, ESSAY]])
+                with self.assertRaisesRegex(ValueError, "pre-November-2022"):
+                    list(read_pelic(path))

@@ -1,7 +1,7 @@
 import hashlib
 import json
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -9,8 +9,8 @@ from typing import TypedDict
 
 from .corpus import DocumentMetadata, KnownHumanDocument
 from .generation import (
-    AI_SOURCES, AISource, GeneratedText, GenerationRequest, Generator, PromptStyle,
-    Source, WritingContext,
+    AI_SOURCES, AISource, GeneratedText, GenerationFailure, GenerationRequest,
+    Generator, PromptStyle, Source, WritingContext,
 )
 from .splits import Split, split_essays
 from .text import normalize, segment
@@ -106,6 +106,40 @@ def _paragraphs_and_requests(
     return paragraphs, requests
 
 
+def _generate(
+    generator: Generator, requests: Sequence[GenerationRequest]
+) -> dict[str, GeneratedText]:
+    if not requests:
+        return {}
+
+    outcomes = generator.generate(requests)
+    if not isinstance(outcomes, Mapping):
+        raise TypeError("Generator must return a mapping from request IDs to outcomes.")
+    if outcomes.keys() != {request.request_id for request in requests}:
+        raise ValueError("Generator must return exactly one outcome per request ID.")
+
+    generated = {}
+    failed_ids = []
+    for request in requests:
+        request_id = request.request_id
+        outcome = outcomes[request_id]
+        if isinstance(outcome, GeneratedText):
+            generated[request_id] = outcome
+        elif isinstance(outcome, GenerationFailure):
+            failed_ids.append(request_id)
+        else:
+            raise TypeError(
+                f"Generator outcome for {request_id!r} must be GeneratedText or "
+                f"GenerationFailure, got {type(outcome).__name__}."
+            )
+    if failed_ids:
+        raise RuntimeError(
+            f"Generation failed for request IDs: {', '.join(failed_ids)}. "
+            "Retry with the same output directory."
+        )
+    return generated
+
+
 def build_dataset(
     corpora: Iterable[Iterable[KnownHumanDocument]], generator: Generator, config: DatasetConfig
 ) -> FrozenDataset:
@@ -124,21 +158,14 @@ def build_dataset(
         return _load_matching(config.output_dir, input_hash)
 
     paragraphs, requests = _paragraphs_and_requests(documents, config)
-    outcomes = generator.generate(requests) if requests else {}
-    if outcomes.keys() != {request.request_id for request in requests}:
-        raise ValueError("Generator must return exactly one outcome per request ID.")
+    outcomes = _generate(generator, requests)
 
     manifest = []
-    incomplete = set()
     counterparts: dict[str, list[tuple[GenerationRequest, str]]] = {}
     for request in requests:
         outcome = outcomes[request.request_id]
         context_id = request.writing_context.context_id
-        accepted = isinstance(outcome, GeneratedText)
-        if isinstance(outcome, GeneratedText):
-            counterparts.setdefault(context_id, []).append((request, normalize(outcome.text)))
-        else:
-            incomplete.add(context_id)
+        counterparts.setdefault(context_id, []).append((request, normalize(outcome.text)))
         manifest.append(GenerationEntry(
             request_id=request.request_id,
             writing_context_id=context_id,
@@ -147,15 +174,13 @@ def build_dataset(
             prompt_style=request.prompt_style,
             temperature=request.temperature,
             date=outcome.date,
-            accepted=accepted,
-            reason="accepted" if isinstance(outcome, GeneratedText) else outcome.reason,
+            accepted=True,
+            reason="accepted",
         ))
 
     rows = []
     for paragraph in paragraphs:
         triplet_id = paragraph["triplet_id"]
-        if triplet_id in incomplete:
-            continue
         rows.append(paragraph)
         for request, text in counterparts.get(triplet_id or "", []):
             counterpart = paragraph.copy()

@@ -2,25 +2,17 @@ import csv
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from paragraph_provenance.dataset import DatasetConfig, build_dataset
-from paragraph_provenance.generation import GeneratedText
+from paragraph_provenance.generation import GeneratedText, GenerationFailure, Generator
 from paragraph_provenance.pelic import read_pelic
-
-
-class ScriptedGenerator:
-    def __init__(self, outputs):
-        self.outputs = outputs
-        self.requests = {}
-
-    def generate(self, requests):
-        self.requests.update((request.request_id, request) for request in requests)
-        return {request.request_id: self.outputs[request.request_id] for request in requests}
+from tests.support import ScriptedGenerator, StubScorer
 
 
 class WalkingSkeletonTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(dir=Path.cwd())
+        temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         corpus = root / "PELIC_compiled.csv"
@@ -87,11 +79,38 @@ class WalkingSkeletonTests(unittest.TestCase):
         replay = build_dataset(self.corpora, ScriptedGenerator({}), self.config)
         self.assertEqual(replay, dataset)
 
+    def test_generation_failures_leave_output_location_retryable(self):
+        failed_ids = ("PELIC:1:0:Claude", "PELIC:2:1:ChatGPT")
+        original = {request_id: self.generator.outputs[request_id] for request_id in failed_ids}
+        for request_id in failed_ids:
+            self.generator.outputs[request_id] = GenerationFailure("temporary failure", "2026-01-01")
+
+        with self.assertRaisesRegex(RuntimeError, "Generation failed") as error:
+            build_dataset(self.corpora, self.generator, self.config)
+        for request_id in failed_ids:
+            self.assertIn(request_id, str(error.exception))
+
+        self.generator.outputs.update(original)
+        self.generator.requests.clear()
+        dataset = build_dataset(self.corpora, self.generator, self.config)
+        self.assertTrue(set(failed_ids).issubset(self.generator.requests))
+        self.assertEqual(len(dataset.paragraphs), 18)
+        self.assertEqual(dataset.rejection_audit, ())
+
+    def test_invalid_generator_returns_report_the_contract_violation(self):
+        request_id = "PELIC:1:0:Claude"
+        invalid_outputs = self.generator.outputs | {request_id: None}
+        generator = Mock(spec=Generator)
+        for result, message in ((None, "must return a mapping"), (invalid_outputs, request_id)):
+            with self.subTest(message=message):
+                generator.generate.return_value = result
+                with self.assertRaisesRegex(TypeError, message):
+                    build_dataset(self.corpora, generator, self.config)
+
     def test_evaluate_reports_hand_computed_macro_f1(self):
         from paragraph_provenance.assessment import DecisionSettings
         from paragraph_provenance.evaluation import evaluate
         from paragraph_provenance.scoring import ParagraphScore
-        from test_assessment import StubScorer
 
         dataset = build_dataset(self.corpora, self.generator, self.config)
         scorer = StubScorer({

@@ -33,15 +33,20 @@ class GenerationRequest:
 class GeneratedText:
     text: str
     date: str  # ISO 8601 generation date
+    cost_usd: float | None = None
 
 
 @dataclass(frozen=True)
 class GenerationFailure:
     reason: str
     date: str
+    cost_usd: float | None = None
 
 
 class Generator(Protocol):
+    def estimate_cost(self, requests: Sequence[GenerationRequest]) -> float:
+        """Estimate the batch cost in USD before generating."""
+
     def generate(
         self, requests: Sequence[GenerationRequest]
     ) -> Mapping[str, GeneratedText | GenerationFailure]:

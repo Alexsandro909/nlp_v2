@@ -4,10 +4,10 @@
 !.env.example
 
 # Corpora and generated data stay private (ADR-0003)
-data/
-corpora/
-artifacts/
-models/
+/data/
+/corpora/
+/artifacts/
+/models/
 
 # Python
 __pycache__/

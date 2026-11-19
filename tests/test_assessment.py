@@ -2,14 +2,7 @@ import unittest
 
 from paragraph_provenance.assessment import DecisionSettings, assess
 from paragraph_provenance.scoring import ParagraphScore
-
-
-class StubScorer:
-    def __init__(self, scores):
-        self.scores = scores
-
-    def score(self, paragraphs):
-        return [self.scores[text] for text in paragraphs]
+from tests.support import StubScorer
 
 
 class AssessmentTests(unittest.TestCase):

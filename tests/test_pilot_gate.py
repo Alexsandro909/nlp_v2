@@ -1,12 +1,16 @@
 import csv
 import json
+import pickle
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from paragraph_provenance.generation import GeneratedText
+from paragraph_provenance.assessment import DecisionSettings, assess
+from paragraph_provenance.dataset import FrozenDataset
+from paragraph_provenance.evaluation import evaluate
+from paragraph_provenance.generation import GeneratedText, SOURCES
 from paragraph_provenance.pilot_gate import main
 from tests.support import ScriptedGenerator
 
@@ -28,9 +32,9 @@ class PilotCommandTests(unittest.TestCase):
                                  "question_id", "version", "text"))
                 for index, topic in enumerate(("fence", "bus", "pie"), start=1):
                     writer.writerow((index, f"writer-{index}", "Japanese", "2011_fall", "w",
-                                     index, 1, f"I told my neighbor about the {topic}."))
+                                     index, 1, f"Generic_Name\nI told my neighbor about the {topic}."))
             generator = ScriptedGenerator({
-                f"PELIC:{essay}:0:{source}": GeneratedText(text, "2026-01-01")
+                f"PELIC:{essay}:1:{source}": GeneratedText(text, "2026-01-01")
                 for essay in range(1, 4)
                 for source, text in (
                     ("Claude", "A neighbor offered assistance when asked for advice."),
@@ -42,7 +46,7 @@ class PilotCommandTests(unittest.TestCase):
             with redirect_stdout(stdout):
                 status = main(
                     ["--corpora-root", str(root / "corpora"), "--corpus", "pelic",
-                     "--output-dir", str(output)], generator=generator,
+                     "--output-dir", str(output), "--target-triplets", "3"], generator=generator,
                 )
             self.assertEqual(status, 0)
             report_json = (output / "gate-report.json").read_text(encoding="utf-8")
@@ -55,3 +59,33 @@ class PilotCommandTests(unittest.TestCase):
             self.assertEqual(set(test_metrics), {"length", "register_readability", "topic"})
             self.assertEqual(set(report["evaluation"]["pilot_gate"]), {"i", "ii", "iii", "iv"})
             self.assertEqual(report["evaluation"]["pilot_gate"]["iv"]["measured"]["status"], "missing-cohort")
+            dataset = FrozenDataset.load(output)
+            with (output / "models.pkl").open("rb") as file:
+                scorers = pickle.load(file)["scorers"]
+            for name in test_metrics:
+                with self.subTest(confound=name):
+                    scorer = scorers[name]
+                    settings = DecisionSettings()
+                    assessment = assess("I told my neighbor about the fence.", scorer, settings)
+                    self.assertIn(assessment.blocks[0].verdict, SOURCES)
+                    self.assertEqual(evaluate(scorer, dataset, ("test",), settings).macro_f1["test"],
+                                     test_metrics[name])
+
+    def test_invalid_options_are_rejected_before_generation(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "pelic").mkdir()
+            generator = ScriptedGenerator({})
+            for options, message in (
+                (["--eval-set", "tset"], "invalid choice"),
+                (["--corpus", "icnale"], "Corpus root is not a directory"),
+                (["--ledger", str(root / "missing.sqlite3")], "Cannot open generation ledger"),
+            ):
+                with self.subTest(options=options):
+                    stderr = StringIO()
+                    with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                        main(["--corpora-root", str(root), "--corpus", "pelic", *options],
+                             generator=generator)
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertIn(message, stderr.getvalue())
+                    self.assertEqual(generator.requests, {})

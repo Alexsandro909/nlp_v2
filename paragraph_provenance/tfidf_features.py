@@ -6,13 +6,23 @@ from typing import Protocol, runtime_checkable
 from .scoring import Scorer
 
 
+# Require an attribute assignment or a recognized HTML boolean attribute.
+# Bare words after a tag name would turn comparisons such as x<y and y>z into tags.
+_HTML_ATTRIBUTE = (
+    r"""(?:[a-z_:][\w:.-]*[ \t]*=[ \t]*(?:"[^"<>\n]*"|'[^'<>\n]*'|[^\s"'=<>\x60]+)"""
+    r"|checked|disabled|hidden|multiple|open|readonly|required|selected)"
+)
+_HTML_TAG = rf"</?[a-z][a-z0-9:-]*(?:[ \t]+{_HTML_ATTRIBUTE})*[ \t]*/?>"
+
 # Retain residual artifact tokens during vectorization so the audit can see them.
 _ARTIFACT = (
-    r"\b(?:generic_\w+|anon_\w+|student_\w+|[a-z]+(?:_[a-z0-9]+)*_name)\b"
+    r"(?<!\w)_{1,3}[^_\s](?:[^_\n]*?[^_\s])?_{1,3}(?!\w)"
+    r"|\b(?:generic(?:_\w+)?|anon(?:_\w+)?|student_\w+|[a-z]+(?:_[a-z0-9]+)*_name)\b"
     r"|@[a-z]+\d*|\[(?:\*\*[^\]\n]+\*\*|(?:anon|name|place)[^\]\n]*)\]"
-    r"|</?[a-z][\w:-]*(?:\s+[^<>\n]*)?\s*/?>|<[?*]>"
+    rf"|<!--[\s\S]*?-->|<!--|-->|{_HTML_TAG}|<[?*]>"
     r"|&(?:[a-z]+|#\d+|#x[\da-f]+);"
-    r"|!?\[[^\]\n]+\](?:\([^\n)]*\)|\[[^\]\n]*\])"
+    r"|!?\[[^\]\n]+\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\]\n]*\])"
+    r"|\[[^\[\]\n]+\]:[ \t]*(?:<[^<>\n]+>|[^\s<>]+)"
     r"|(?m:^[ \t]*(?:#{1,6}|[-*+]|\d{1,3}[.)])(?=\s)|^[ \t]*>)"
     r"|[\u2022`]|\*{1,3}|_{2,3}|~~+"
 )

@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import sys
 import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
@@ -164,7 +165,7 @@ class BatchGenerator:
                 total = db.execute("SELECT COALESCE(SUM(charge), 0) FROM attempts").fetchone()[0]
                 if estimate:
                     print(f"Generation estimate {estimate / NANODOLLARS:.6f} USD "
-                          f"({total / NANODOLLARS:.6f} already spent or reserved).", flush=True)
+                          f"({total / NANODOLLARS:.6f} already spent or reserved).", file=sys.stderr, flush=True)
                 if estimate and total + estimate > SPEND_CAP:
                     raise SpendCapExceeded("Generation would exceed the cumulative US$20 cap.")
                 for (source, _), entries in pending.items():
@@ -335,7 +336,7 @@ class BatchGenerator:
                 raise SubmissionUncertain(job_id) from None
             db.execute("UPDATE jobs SET remote_id = ?, state = 'submitted' WHERE id = ?",
                        (remote_id, job_id))
-        print(f"{source} batch submitted ({len(entries)} requests).", flush=True)
+        print(f"{source} batch submitted ({len(entries)} requests).", file=sys.stderr, flush=True)
         return remote_id
 
     @staticmethod

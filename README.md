@@ -170,10 +170,13 @@ repeat --corpus NAME to select readers. It samples whole Documents across
 corpora and cohorts with a fixed seed, targeting up to 300 candidate
 triplets before rejection. --target-triplets and --seed control the
 sample. Reuse the output directory and ledger when retrying the same inputs.
+The sampler counts only blocks with at least one alphanumeric character after
+normalization. The builder and assessor mark blocks that fail that minimum as
+Not assessed with kind empty-after-normalization.
 
 The command freezes the dataset, trains TF-IDF and the length,
 register/readability, and topic baselines, and prints the same JSON it
-saves to gate-report.json. models.pkl contains the local trained scorers,
+saves to gate-report.json. Batch progress goes to stderr. models.pkl contains the local trained scorers,
 dataset hash and settings. Load pickle files only from trusted sources.
 Macro-F1 and the margin over the strongest confound are reported by split
 and by available named slice. Repeat --eval-set NAME to require a specific slice. The

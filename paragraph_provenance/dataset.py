@@ -14,7 +14,7 @@ from .generation import (
     Generator, PromptStyle, Source, Temperature, WritingContext,
 )
 from .splits import Split, split_essays
-from .text import PREPROCESSING_VERSION, normalize, segment
+from .text import PREPROCESSING_VERSION, has_word, normalize, prepare_blocks
 
 
 class ParagraphRow(TypedDict):
@@ -25,6 +25,7 @@ class ParagraphRow(TypedDict):
     metadata: DocumentMetadata
     position: int
     triplet_id: str | None
+    kind: NotRequired[str]
 
 
 class GenerationEntry(TypedDict):
@@ -105,10 +106,9 @@ def _paragraphs_and_requests(
     models = {"Claude": config.claude_model, "ChatGPT": config.chatgpt_model}
     for doc in documents:
         preceding = []
-        for position, block in enumerate(segment(doc.text)):
+        for position, (block, text) in enumerate(prepare_blocks(doc.text)):
             metadata = doc.metadata
             context_id = f"{metadata['corpus']}:{metadata['essay_id']}:{position}"
-            text = block.text if block.not_assessed else normalize(block.text)
             paragraphs.append(ParagraphRow(
                 paragraph_id=f"{context_id}:Human",
                 text=text,
@@ -117,6 +117,7 @@ def _paragraphs_and_requests(
                 metadata=metadata,
                 position=position,
                 triplet_id=None if block.not_assessed else context_id,
+                kind=block.kind,
             ))
             if block.not_assessed:
                 continue
@@ -275,7 +276,7 @@ def _rejection_reason(text: str, human: str, target: int, config: DatasetConfig)
     if any(re.search(pattern, text) for pattern in config.meta_text_patterns):
         return "meta_text"
     length = len(text.split())
-    if abs(length - target) > target * config.length_tolerance + 1e-9:
+    if not has_word(text) or abs(length - target) > target * config.length_tolerance + 1e-9:
         return "length"
     generated_words = re.findall(r"\w+", text.casefold())
     original_words = re.findall(r"\w+", human.casefold())

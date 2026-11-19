@@ -4,7 +4,7 @@ from paragraph_provenance.assessment import DecisionSettings
 from paragraph_provenance.dataset import FrozenDataset, ParagraphRow
 from paragraph_provenance.evaluation import evaluate
 from paragraph_provenance.generation import SOURCES
-from paragraph_provenance.pilot_rules import PilotGateConfig
+from paragraph_provenance.pilot_rules import GateRule, PilotGateConfig
 from paragraph_provenance.scoring import ParagraphScore
 from paragraph_provenance.splits import Split
 from paragraph_provenance.tfidf import train_tfidf
@@ -47,21 +47,37 @@ def frozen(rows: tuple[ParagraphRow, ...], train_count: int = 0) -> FrozenDatase
 
 class EvaluationTests(unittest.TestCase):
     def test_gate_audits_learned_anonymization_and_markup_features(self):
+        cases = (
+            ("Generic_Name", "generic_name"), ("<em>", "<em>"),
+            ("_emphasis_", "_emphasis_"), ("[paper]: https://example.org", "[paper]: https://example.org"),
+            ("<!-- a comment -->", "<!-- a comment -->"), ("<!--", "<!--"),
+            ("-->", "-->"), ("[paper][source]", "[paper][source]"),
+            ("[paper](https://example.org)", "[paper](https://example.org)"),
+            ("generic", "generic"), ("anon", "anon"), ("proper_name", "proper_name"),
+            ("teacher_name", "teacher_name"), ('<a href="/paper">', '<a href="/paper">'),
+            ("<*>", "<*>"), ("For x<y and y>z", None),
+        )
+        for text, artifact in cases:
+            with self.subTest(text=text):
+                rule = self._audit_feature(text)
+                self.assertEqual(rule.passed, artifact is None)
+                self.assertEqual(rule.measured["artifact_tokens"], [artifact] if artifact else [])
+
+    def _audit_feature(self, candidate: str) -> GateRule:
         rows = tuple(
             human_row(index, str(index))
             | {"source": source, "text": text, "paragraph_id": f"{index}:{source}"}
             for index in range(2)
-            for source, text in zip(SOURCES, ("garden", "Generic_Name", "<em>"), strict=True)
+            for source, text in zip(SOURCES, ("garden", candidate, "orchard"), strict=True)
         )
         dataset = frozen(rows, train_count=3)
         model = train_tfidf(dataset)
         confounds = dict.fromkeys(("length", "register_readability", "topic"), model)
         report = evaluate(
             model, dataset, ("test",), DecisionSettings(),
-            confounds=confounds, gate=PilotGateConfig(top_features_per_source=1),
+            confounds=confounds, gate=PilotGateConfig(top_features_per_source=20),
         )
-        self.assertFalse(report.pilot_gate["iii"].passed)
-        self.assertEqual(report.pilot_gate["iii"].measured["artifact_tokens"], ["<em>", "generic_name"])
+        return report.pilot_gate["iii"]
 
     def test_gate_inclusive_boundaries(self):
         rows = tuple(

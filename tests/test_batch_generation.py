@@ -4,8 +4,9 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from dataclasses import replace
+from io import StringIO
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
@@ -61,7 +62,12 @@ class BatchGenerationTests(unittest.TestCase):
             generator = BatchGenerator(ledger_path=Path(directory) / "ledger", init_ledger=True,
                                        clients={"ChatGPT": provider})
             request = synthetic_request()
-            outcome = generator.generate([request])[request.request_id]
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                outcome = generator.generate([request])[request.request_id]
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertIn("Generation estimate", stderr.getvalue())
+            self.assertIn("ChatGPT batch submitted", stderr.getvalue())
             self.assertIsInstance(outcome, GeneratedText)
             self.assertEqual(outcome.cost_usd, 0.0000131)
             self.assertEqual(provider.sent[0]["body"]["reasoning_effort"], "none")

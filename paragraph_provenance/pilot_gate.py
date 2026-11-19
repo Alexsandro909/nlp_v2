@@ -16,17 +16,20 @@ from .ellipse import read_ellipse
 from .evaluation import evaluate
 from .generation import Generator
 from .generation_config import GenerationConfig
+from .generation_ledger import InvalidLedger, connect
 from .icnale import read_icnale
 from .pelic import read_pelic
 from .persuade import read_persuade
 from .pilot_rules import PilotGateConfig
-from .text import segment
+from .text import prepare_blocks
 from .tfidf import train_tfidf
 
 
 _READERS = {
     "pelic": read_pelic, "ellipse": read_ellipse, "persuade": read_persuade, "icnale": read_icnale,
 }
+_EVAL_SETS = ("train", "validation", "test", "eval-only", "unseen-corpus",
+              "unseen-discipline", "unseen-model")
 
 
 def _select_documents(
@@ -50,7 +53,7 @@ def _select_documents(
     while active and remaining:
         members = active.popleft()
         document = members.pop()
-        count = sum(not block.not_assessed for block in segment(document.text))
+        count = sum(not block.not_assessed for block, _ in prepare_blocks(document.text))
         if 0 < count <= remaining:
             selected.append(document)
             remaining -= count
@@ -67,19 +70,36 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/pilot"))
     parser.add_argument("--target-triplets", type=int, default=300, help="Cap on candidates before rejection.")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--eval-set", action="append", help="Also report metrics for this named split or slice.")
+    parser.add_argument("--eval-set", choices=_EVAL_SETS, action="append",
+                        help="Also report metrics for this named split or slice.")
     args = parser.parse_args(argv)
     if args.target_triplets < 1:
         parser.error("--target-triplets must be positive")
-    if generator is None:
-        generator = BatchGenerator(GenerationConfig(seed=args.seed), ledger_path=args.ledger)
+    roots = {name: args.corpora_root / name for name in dict.fromkeys(args.corpus or _READERS)}
+    for root in roots.values():
+        if not root.is_dir():
+            parser.error(f"Corpus root is not a directory: {root}")
+    try:
+        if generator is None:
+            generator = BatchGenerator(GenerationConfig(seed=args.seed), ledger_path=args.ledger)
+        elif args.ledger is not None:
+            with connect(args.ledger):
+                pass
+    except InvalidLedger as error:
+        parser.error(str(error))
 
     documents = (
         document
-        for name in dict.fromkeys(args.corpus or _READERS)
-        for document in _READERS[name](root=args.corpora_root / name)
+        for name, root in roots.items()
+        for document in _READERS[name](root=root)
     )
-    selected = _select_documents(documents, args.target_triplets, args.seed)
+    try:
+        selected = _select_documents(documents, args.target_triplets, args.seed)
+        if not selected:
+            parser.error("No assessable Documents fit the candidate triplet limit.")
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     dataset = build_dataset((selected,), generator, DatasetConfig(args.output_dir))
 
     confounds = train_confounds(dataset)

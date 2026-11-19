@@ -1,0 +1,146 @@
+import csv
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+from paragraph_provenance.dataset import DatasetConfig, build_dataset
+from paragraph_provenance.generation import GeneratedText, GenerationFailure, Generator
+from paragraph_provenance.pelic import read_pelic
+from tests.support import ScriptedGenerator, StubScorer
+
+
+class WalkingSkeletonTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        corpus = root / "PELIC_compiled.csv"
+        fields = ("answer_id,anon_id,L1,gender,semester,placement_test,course_id,"
+                  "level_id,class_id,question_id,version,text_len,text,tokens,tok_lem_POS")
+        with corpus.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.DictWriter(file, fields.split(","))
+            writer.writeheader()
+            for index in range(1, 4):
+                writer.writerow({
+                    "answer_id": index,
+                    "anon_id": f"student-{index}",
+                    "L1": "Japanese",
+                    "semester": "2011_fall",
+                    "class_id": "w",
+                    "question_id": index,
+                    "version": 1,
+                    "text": "We mended the wooden fence.\n\nOur neighbor brought spare nails.",
+                })
+        prompts = root / "question.csv"
+        prompts.write_text(
+            "question_id,question_type_id,stem,allow_text\n"
+            "1,1,Describe a repair.,1\n2,1,Describe a favor.,1\n3,1,Describe a chore.,1\n",
+            encoding="utf-8",
+        )
+        self.corpora = (tuple(read_pelic(corpus, prompts)),)
+        self.config = DatasetConfig(root / "dataset")
+        self.generator = ScriptedGenerator({
+            f"PELIC:{essay}:{position}:{source}": GeneratedText(text, "2026-01-01")
+            for essay in range(1, 4)
+            for position in range(2)
+            for source, text in (
+                ("Claude", "The damaged boards needed replacing."),
+                ("ChatGPT", "A simple repair improved safety."),
+            )
+        })
+
+    def test_build_freezes_matched_triplets_and_keeps_each_essay_together(self):
+        dataset = build_dataset(self.corpora, self.generator, self.config)
+
+        self.assertEqual(len(dataset.paragraphs), 18)
+        self.assertEqual(len(dataset.generation_manifest), 12)
+        self.assertEqual(dataset.rejection_audit, ())
+        self.assertEqual(set(dataset.split_manifest.values()), {"train", "validation", "test"})
+        for essay in ("1", "2", "3"):
+            rows = [row for row in dataset.paragraphs if row["metadata"]["essay_id"] == essay]
+            self.assertEqual(len(rows), 6)
+            self.assertEqual(len({dataset.split_manifest[row["paragraph_id"]] for row in rows}), 1)
+            for position in (0, 1):
+                triplet = [row for row in rows if row["position"] == position]
+                self.assertEqual({row["triplet_id"] for row in triplet}, {f"PELIC:{essay}:{position}"})
+                self.assertEqual({row["source"] for row in triplet}, {"Human", "Claude", "ChatGPT"})
+        entry = dataset.generation_manifest[0]
+        self.assertEqual(entry["writing_context_id"], "PELIC:1:0")
+        self.assertEqual(entry["date"], "2026-01-01")
+        self.assertEqual(entry["reason"], "accepted")
+
+        request = self.generator.requests["PELIC:1:1:Claude"]
+        self.assertEqual(request.writing_context.prompt, "Describe a repair.")
+        self.assertEqual(request.writing_context.preceding_paragraphs, ("We mended the wooden fence.",))
+        self.assertEqual(request.target_length, 5)
+        self.assertEqual(request.source, "Claude")
+
+        replay = build_dataset(self.corpora, ScriptedGenerator({}), self.config)
+        self.assertEqual(replay, dataset)
+
+    def test_generation_failures_leave_output_location_retryable(self):
+        failed_ids = ("PELIC:1:0:Claude", "PELIC:2:1:ChatGPT")
+        original = {request_id: self.generator.outputs[request_id] for request_id in failed_ids}
+        for request_id in failed_ids:
+            self.generator.outputs[request_id] = GenerationFailure("temporary failure", "2026-01-01")
+
+        with self.assertRaisesRegex(RuntimeError, "Generation failed") as error:
+            build_dataset(self.corpora, self.generator, self.config)
+        for request_id in failed_ids:
+            self.assertIn(request_id, str(error.exception))
+
+        self.generator.outputs.update(original)
+        self.generator.requests.clear()
+        dataset = build_dataset(self.corpora, self.generator, self.config)
+        self.assertTrue(set(failed_ids).issubset(self.generator.requests))
+        self.assertEqual(len(dataset.paragraphs), 18)
+        self.assertEqual(dataset.rejection_audit, ())
+
+    def test_invalid_generator_returns_report_the_contract_violation(self):
+        request_id = "PELIC:1:0:Claude"
+        invalid_outputs = self.generator.outputs | {request_id: None}
+        generator = Mock(spec=Generator)
+        for result, message in ((None, "must return a mapping"), (invalid_outputs, request_id)):
+            with self.subTest(message=message):
+                generator.generate.return_value = result
+                with self.assertRaisesRegex(TypeError, message):
+                    build_dataset(self.corpora, generator, self.config)
+
+    def test_evaluate_reports_hand_computed_macro_f1(self):
+        from paragraph_provenance.assessment import DecisionSettings
+        from paragraph_provenance.evaluation import evaluate
+        from paragraph_provenance.scoring import ParagraphScore
+
+        dataset = build_dataset(self.corpora, self.generator, self.config)
+        scorer = StubScorer({
+            "We mended the wooden fence.": ParagraphScore(0.1, 0.5),
+            "Our neighbor brought spare nails.": ParagraphScore(0.1, 0.5),
+            "The damaged boards needed replacing.": ParagraphScore(0.9, 0.9),
+            "A simple repair improved safety.": ParagraphScore(0.9, 0.9),
+        })
+
+        report = evaluate(scorer, dataset, ("test",), DecisionSettings())
+
+        # F1 = 1 for Human, 2/3 for Claude, and 0 for ChatGPT.
+        self.assertAlmostEqual(report.macro_f1["test"], 5 / 9)
+
+    def test_tfidf_trainer_produces_a_scorer_for_assessment_and_evaluation(self):
+        from paragraph_provenance.assessment import DecisionSettings, assess
+        from paragraph_provenance.evaluation import evaluate
+        from paragraph_provenance.tfidf import train_tfidf
+
+        dataset = build_dataset(self.corpora, self.generator, self.config)
+        scorer = train_tfidf(dataset)
+
+        assessment = assess("We stained the fence.\n\nThe stain dried overnight.", scorer, DecisionSettings())
+        report = evaluate(scorer, dataset, ("test",), DecisionSettings())
+
+        self.assertEqual(len(assessment.blocks), 2)
+        for block in assessment.blocks:
+            self.assertIn(block.verdict, {"Human", "Claude", "ChatGPT"})
+            self.assertIsNotNone(block.confidence)
+            self.assertGreaterEqual(block.confidence, 0)
+            self.assertLessEqual(block.confidence, 1)
+        self.assertGreaterEqual(report.macro_f1["test"], 0)
+        self.assertLessEqual(report.macro_f1["test"], 1)

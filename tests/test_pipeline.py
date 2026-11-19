@@ -144,3 +144,22 @@ class WalkingSkeletonTests(unittest.TestCase):
             self.assertLessEqual(block.confidence, 1)
         self.assertGreaterEqual(report.macro_f1["test"], 0)
         self.assertLessEqual(report.macro_f1["test"], 1)
+
+    def test_blocks_and_normalization_are_shared_with_dataset(self):
+        from dataclasses import replace
+        from paragraph_provenance.assessment import DecisionSettings, assess
+        from paragraph_provenance.scoring import ParagraphScore
+
+        text = '# Essay\nGeneric_Name said “hello”—today.\n- An item\n> A quotation\nReferences\nSmith, J. (2020). A book.'
+        doc = replace(self.corpora[0][0], text=text)
+        self.generator.outputs = {
+            f'PELIC:1:1:{source}': GeneratedText('**said "hello"-today.**', '2026-01-01')
+            for source in ('Claude', 'ChatGPT')
+        }
+        dataset = build_dataset(((doc,),), self.generator, self.config)
+        result = assess(text, StubScorer({'said "hello"-today.': ParagraphScore(0.1, 0.5)}), DecisionSettings())
+        humans = [row for row in dataset.paragraphs if row['source'] == 'Human']
+        self.assertEqual([row['not_assessed'] for row in humans], [True, False, True, True, True, True])
+        self.assertEqual([block.block.not_assessed for block in result.blocks], [row['not_assessed'] for row in humans])
+        self.assertEqual([block.verdict for block in result.blocks if block.block.not_assessed], [None] * 5)
+        self.assertEqual({row['text'] for row in dataset.paragraphs if not row['not_assessed']}, {'said "hello"-today.'})

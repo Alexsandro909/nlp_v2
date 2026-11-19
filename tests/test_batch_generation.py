@@ -164,6 +164,68 @@ class BatchGenerationTests(unittest.TestCase):
             self.assertFalse(model["temperature"])
             self.assertTrue(model["documentation"].startswith("https://"))
 
+    def test_dataset_rebuild_reuses_equivalent_ledger_requests_and_submits_changed_context(self):
+        from tests.test_grouped_splits import essay
+
+        document = essay(
+            "Synthetic", "1", "1", prompt_text="Write about libraries.",
+            text="After the storm, volunteers cleared the footpath so children could walk to "
+                 "school again without crossing the busy main road.",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            claude, chatgpt = ClaudeBatchStub(), OpenAIBatchStub()
+            generator = BatchGenerator(ledger_path=root / "ledger", init_ledger=True,
+                                       clients={"Claude": claude, "ChatGPT": chatgpt})
+            legacy = [
+                replace(synthetic_request(source=source),
+                        writing_context=WritingContext("Synthetic:1:0", "Write about libraries.", ()),
+                        target_length=len(document.text.split()),
+                        request_id=f"Synthetic:1:0:{source}")
+                for source in ("Claude", "ChatGPT")
+            ]
+            generator.generate(generator.prepare_requests(legacy))
+
+            first = build_dataset([[document]], generator, DatasetConfig(root / "first"))
+            self.assertEqual((len(claude.batches), len(chatgpt.jobs)), (1, 1))
+            changed = replace(document, metadata=document.metadata | {"prompt": "Write about parks."})
+            second = build_dataset([[changed]], generator, DatasetConfig(root / "second"))
+            self.assertEqual((len(claude.batches), len(chatgpt.jobs)), (2, 2))
+            third = build_dataset([[changed]], generator, DatasetConfig(root / "third"))
+            self.assertEqual((len(claude.batches), len(chatgpt.jobs)), (2, 2))
+            original_ids = {entry["request_id"] for entry in first.generation_manifest}
+            updated_ids = {entry["request_id"] for entry in second.generation_manifest}
+            self.assertTrue(original_ids.isdisjoint(updated_ids))
+            self.assertEqual(second, third)
+            for request_id in updated_ids:
+                self.assertRegex(request_id, r"^Synthetic:1:0:(Claude|ChatGPT):[0-9a-f]{16}$")
+            previous = {entry["source"]: entry for entry in second.generation_manifest}
+            alternate = next(model for model in generator.config.claude_pool
+                             if model != previous["Claude"]["model"])
+            new_generator = BatchGenerator(
+                replace(generator.config, claude_pool=(alternate,)), ledger_path=root / "ledger",
+                clients={"Claude": claude, "ChatGPT": chatgpt},
+            )
+            fourth = build_dataset([[changed]], new_generator, DatasetConfig(root / "fourth"))
+            self.assertEqual((len(claude.batches), len(chatgpt.jobs)), (3, 2))
+            current = {entry["source"]: entry for entry in fourth.generation_manifest}
+            self.assertNotEqual(current["Claude"]["request_id"], previous["Claude"]["request_id"])
+            self.assertEqual(current["ChatGPT"]["request_id"], previous["ChatGPT"]["request_id"])
+
+    def test_held_out_model_is_rejected_before_generating_for_one_train_essay(self):
+        from tests.test_grouped_splits import essay
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            claude = ClaudeBatchStub()
+            settings = GenerationConfig(claude_pool=("claude-opus-5-5",))
+            generator = BatchGenerator(settings, ledger_path=root / "ledger", init_ledger=True,
+                                       clients={"Claude": claude, "ChatGPT": OpenAIBatchStub()})
+            with self.assertRaisesRegex(ValueError, "Held-out model 'claude-opus-5-5'"):
+                build_dataset([[essay("Synthetic", "1", "1")]], generator, DatasetConfig(root / "freeze"))
+            self.assertEqual(claude.batches, [])
+            self.assertFalse((root / "freeze" / "dataset.json").exists())
+
     def test_concurrent_provider_reservations_share_the_cap(self):
         polling, release = Event(), Event()
 

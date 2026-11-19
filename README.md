@@ -35,10 +35,12 @@ it is included in the frozen dataset fingerprint.
 - PERSUADE validates the dates on every discourse row and uses the latest
   explicit date across an essay's rows. ICNALE requires a working
   `ICNALE_ZIP_PASSWORD` to load its evaluation cohort.
-- `DocumentMetadata.content_hash` is the SHA-256 hex digest of the essay
-  text encoded as UTF-8 after Unicode NFC normalization and whitespace
-  collapsing. It preserves case and punctuation. Readers retain each
-  corpus record so grouped splits can use this hash across corpora.
+- `DocumentMetadata.content_hash` is the SHA-256 hex digest of the assessed
+  prose after shared normalization, joined with spaces and encoded as UTF-8.
+  Essays without normalized prose have an empty hash. The splitter
+  recomputes the hash from the essay text and preserves raw copy links
+  when line breaks classify their blocks differently. Prompt groups use the
+  same normalizer on prompt stems before case-folding.
 - `generation.Generator.estimate_cost(requests)` returns the estimated batch
   cost in USD before generation. `generate(requests)` returns one dated
   `GeneratedText` or `GenerationFailure` per request ID. Both outcome types
@@ -47,7 +49,8 @@ it is included in the frozen dataset fingerprint.
   one ordered `ParagraphScore` per text, with P(AI) and P(Claude | AI).
 - `assessment.assess(document, scorer, settings)` returns a DocumentAssessment.
   `evaluation.evaluate(scorer, frozen_dataset, eval_sets, settings)` returns
-  macro-F1 by requested split. `tfidf.train_tfidf(dataset)` returns a Scorer.
+  macro-F1 by requested split or named test slice. `tfidf.train_tfidf(dataset)`
+  returns a Scorer.
 
 Keep frozen datasets under the ignored `artifacts/` directory. A dataset's
 output directory contains one UTF-8 `dataset.json`, loaded by
@@ -57,12 +60,47 @@ audit, and the split manifest keyed by Paragraph ID. A build with matching
 inputs reloads this file. Changed corpus content or build settings require a
 new output directory.
 
+The builder assigns whole prompts per corpus with a seeded 70/15/15 target
+by essay count. For PELIC, it collapses prompt aliases and fills the targets
+in order of each group's predominant semester, using the seed to order
+groups within a semester. It selects the highest version for each revised
+writer and canonical prompt pair before pruning bridges, breaking ties by
+essay ID. It excludes essays that would otherwise link splits through
+writers, shared prompt text, or content hashes. It keeps one copy of a cross-corpus
+content hash, preferring evaluation-only or explicitly held-out records first
+and then ELLIPSE for its dedicated L2 cohort. PERSUADE records with unknown ELL
+status are excluded during the build. ICNALE remains evaluation-only.
+
+The freeze records excluded essay IDs and reasons in `split_exclusions`,
+counts by corpus and reason in `split_exclusion_counts`, and retained essay
+counts and proportions per corpus in `split_counts` and `split_proportions`.
+These counts and proportions are measured before segmentation and generation
+rejection.
+
+Select `eval-only`, `unseen-corpus`, `unseen-discipline`, or `unseen-model` in
+`eval_sets`. These slices contain assessed Paragraphs from `test`.
+Evaluation-only input produces the `eval-only` slice. Set
+`DatasetConfig.held_out_corpus` or `held_out_discipline` to reserve a whole
+corpus or labelled discipline. An essay can belong to both slices. The
+built-in readers supply no discipline labels, so `unseen-discipline`
+requires labelled input, such as BAWE.
+
+Set `held_out_model_triplets` to a positive number to sample up to that many
+ordinary test triplets before generation rejection. The slice includes the
+Human reference Paragraph and both held-out model counterparts for each
+complete triplet. The builder omits unrequested holdouts and fails if a
+requested holdout has no assessed Paragraphs.
+
 The Writing-context ID and Matched triplet ID are both
 `<corpus>:<essay_id>:<position>`, where `position` is the zero-based block
-position in the Document. A generation request appends the AI Source, as in
-`PELIC:1:0:Claude` for the Claude counterpart of triplet `PELIC:1:0`.
-Paragraph IDs append the Source in the same way, including `:Human` for the
-original Paragraph.
+position in the Document. Paragraph IDs append the Source, as in
+`PELIC:1:0:Claude` or `PELIC:1:0:Human`. Generation request IDs append a
+16-character hash to the AI Paragraph ID. The hash covers the model, Prompt
+style, temperature, normalized Writing context, target length, and effective
+Batch provider payload. A matching request can resume or reuse its stored
+outcome across output directories. Changed requests incur new spend under
+the same cap. The Batch ledger also matches older unhashed entries when
+their settings and provider payload agree.
 
 A `GenerationFailure` means the Generator could not produce text. The build
 raises an error listing the failed request IDs and leaves the output directory
@@ -83,9 +121,11 @@ Pass `BatchGenerator(GenerationConfig(seed=42), ledger_path=shared_path)` to
 also accepts an explicit `GENERATION_LEDGER_PATH` environment setting. Set
 `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` in the process environment.
 
-A Generator may implement `prepare_requests(requests)` to supply the effective
-request settings before a dataset build. It must preserve the request IDs and
-Writing contexts. A Generator may implement `fingerprint()` to return a
+A Generator may implement `assign(request, held_out=...)` to choose effective
+generation settings before the builder hashes the request.
+`prepare_requests(requests)` receives the finalized requests, which it can
+register or reorder for generation. It returns the same requests with their
+IDs and settings intact. A Generator may implement `fingerprint()` to return a
 JSON-serializable settings snapshot. The builder stores this snapshot in
 `dataset.json` as `generation_config` and includes it in the freeze hash.
 The generation manifest records the actual `cost_usd` for each entry.
@@ -93,7 +133,7 @@ Standalone callers can call `generator.assign(request)` before `estimate_cost`
 or `generate`. Use `assign(request, held_out=True)` for evaluation-only models.
 
 Model, Prompt style, L2 persona and temperature assignments are reproducible
-per request ID and seed. The L2 persona samples a representative first
+per Writing context, AI Source and seed. The L2 persona samples a representative first
 language from one of the ten [ICNALE writing settings](https://language.sakura.ne.jp/icnale/).
 The generation manifest records each model and Prompt style. The per-model
 capability in `generation_config.py` controls whether the SDK sends the sampled

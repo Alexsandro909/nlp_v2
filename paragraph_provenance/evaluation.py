@@ -7,21 +7,21 @@ from .assessment import DecisionSettings, decide
 from .dataset import FrozenDataset
 from .generation import SOURCES
 from .scoring import Scorer
-from .splits import Split
+from .splits import EvalSet
 
 
 @dataclass(frozen=True)
 class EvaluationReport:
-    macro_f1: dict[Split, float]
+    macro_f1: dict[EvalSet, float]
 
 
 def evaluate(
     scorer: Scorer,
     frozen_dataset: FrozenDataset,
-    eval_sets: Sequence[Split],
+    eval_sets: Sequence[EvalSet],
     settings: DecisionSettings,
 ) -> EvaluationReport:
-    macro_f1: dict[Split, float] = {}
+    macro_f1: dict[EvalSet, float] = {}
     for split in eval_sets:
         rows = frozen_dataset.paragraphs_for(split)
         if not rows:

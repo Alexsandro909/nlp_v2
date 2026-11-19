@@ -3,8 +3,9 @@ import json
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from random import Random
 from tempfile import NamedTemporaryFile
 from typing import Any, NotRequired, TypedDict
 
@@ -13,7 +14,7 @@ from .generation import (
     AI_SOURCES, AISource, GeneratedText, GenerationFailure, GenerationRequest,
     Generator, PromptStyle, Source, Temperature, WritingContext,
 )
-from .splits import Split, split_essays
+from .splits import EssayKey, EvalSet, EvalSlice, Split, essay_key, split_essays
 from .text import PREPROCESSING_VERSION, normalize, segment
 
 
@@ -57,6 +58,12 @@ class DatasetConfig:
         r"(?is)(?:^|[.!?]\s+|\n\s*)let me know if\b[^\n]*\s*$",
     )
     incomplete_triplet_rule: str = "exclude"
+    split_seed: int = 0
+    held_out_corpus: str | None = None
+    held_out_discipline: str | None = None
+    held_out_model_triplets: int = 0
+    held_out_claude_model: str = "scripted-claude-held-out"
+    held_out_chatgpt_model: str = "scripted-chatgpt-held-out"
 
 
 @dataclass(frozen=True)
@@ -71,11 +78,22 @@ class FrozenDataset:
     incomplete_triplet_count: int
     incomplete_triplet_ids: tuple[str, ...]
     generation_config: dict[str, Any] | None = None
+    split_exclusions: dict[str, dict[str, str]] = field(default_factory=dict)
+    split_exclusion_counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    split_counts: dict[str, dict[Split, int]] = field(default_factory=dict)
+    split_proportions: dict[str, dict[Split, float]] = field(default_factory=dict)
+    test_slices: dict[EvalSlice, tuple[str, ...]] = field(default_factory=dict)
 
-    def paragraphs_for(self, split: Split) -> tuple[ParagraphRow, ...]:
+    def paragraphs_for(self, split: EvalSet) -> tuple[ParagraphRow, ...]:
+        if split == "train" or split == "validation" or split == "test":
+            return tuple(
+                row for row in self.paragraphs
+                if not row["not_assessed"] and self.split_manifest[row["paragraph_id"]] == split
+            )
+        members = set(self.test_slices.get(split, ()))
         return tuple(
             row for row in self.paragraphs
-            if not row["not_assessed"] and self.split_manifest[row["paragraph_id"]] == split
+            if not row["not_assessed"] and row["paragraph_id"] in members
         )
 
     @classmethod
@@ -94,6 +112,11 @@ class FrozenDataset:
             incomplete_triplet_count=payload["incomplete_triplet_count"],
             incomplete_triplet_ids=tuple(payload["incomplete_triplet_ids"]),
             generation_config=payload.get("generation_config"),
+            split_exclusions=payload.get("split_exclusions", {}),
+            split_exclusion_counts=payload.get("split_exclusion_counts", {}),
+            split_counts=payload.get("split_counts", {}),
+            split_proportions=payload.get("split_proportions", {}),
+            test_slices={name: tuple(ids) for name, ids in payload.get("test_slices", {}).items()},
         )
 
 
@@ -120,7 +143,8 @@ def _paragraphs_and_requests(
             ))
             if block.not_assessed:
                 continue
-            context = WritingContext(context_id, metadata["prompt"], tuple(preceding))
+            prompt = metadata["prompt"]
+            context = WritingContext(context_id, normalize(prompt) if prompt else None, tuple(preceding))
             for source in AI_SOURCES:
                 requests.append(GenerationRequest(
                     context, len(text.split()), source, models[source],
@@ -164,12 +188,65 @@ def _generate(
     return generated
 
 
+def _prepare_split_requests(
+    generator: Generator, requests: Sequence[GenerationRequest], unseen_model_contexts: set[str],
+    held_out_models: Mapping[AISource, str], reserved_models: set[str],
+) -> list[GenerationRequest]:
+    prepare = getattr(generator, "prepare_requests", None)
+    assign = getattr(generator, "assign", None)
+    finalized = []
+    payload_fingerprint = getattr(generator, "request_fingerprint", None)
+    ordinary_models: set[str] = set()
+    for request in requests:
+        held_out = request.writing_context.context_id in unseen_model_contexts
+        if callable(assign):
+            request = assign(request, held_out=held_out)
+        elif held_out:
+            request = replace(request, model=held_out_models[request.source])
+        if held_out:
+            reserved_models.add(request.model)
+        else:
+            ordinary_models.add(request.model)
+        fields = asdict(request)
+        del fields["request_id"]
+        payload = payload_fingerprint(request) if callable(payload_fingerprint) else None
+        fingerprint = json.dumps([fields, payload], sort_keys=True).encode("utf-8")
+        digest = hashlib.sha256(fingerprint).hexdigest()[:16]
+        finalized.append(replace(request, request_id=f"{request.request_id}:{digest}"))
+    if overlap := sorted(ordinary_models & reserved_models):
+        raise ValueError(f"Held-out model {overlap[0]!r} cannot be assigned to ordinary generation.")
+    if not callable(prepare):
+        return finalized
+    prepared = list(prepare(tuple(finalized)))
+    if len(prepared) != len(finalized) or set(prepared) != set(finalized):
+        raise ValueError("prepare_requests must preserve finalized requests. Use assign to set generation fields.")
+    return prepared
+
+
+def _test_slices(
+    rows: Sequence[ParagraphRow], holdouts: Mapping[EssayKey, tuple[EvalSlice, ...]],
+    unseen_model_contexts: set[str],
+) -> dict[EvalSlice, tuple[str, ...]]:
+    members: dict[EvalSlice, list[str]] = {
+        "eval-only": [], "unseen-corpus": [], "unseen-discipline": [], "unseen-model": [],
+    }
+    for row in rows:
+        if row["not_assessed"]:
+            continue
+        metadata = row["metadata"]
+        for name in holdouts.get((metadata["corpus"], metadata["essay_id"]), ()):
+            members[name].append(row["paragraph_id"])
+        if row["triplet_id"] is not None and row["triplet_id"] in unseen_model_contexts:
+            members["unseen-model"].append(row["paragraph_id"])
+    return {name: tuple(ids) for name, ids in members.items() if ids}
+
+
 def build_dataset(
     corpora: Iterable[Iterable[KnownHumanDocument]], generator: Generator, config: DatasetConfig
 ) -> FrozenDataset:
     """Build or reuse the frozen dataset at config.output_dir."""
-    documents = [doc for corpus in corpora for doc in corpus]
-    essay_ids = {(doc.metadata["corpus"], doc.metadata["essay_id"]) for doc in documents}
+    documents = sorted((doc for corpus in corpora for doc in corpus), key=essay_key)
+    essay_ids = {essay_key(doc) for doc in documents}
     if len(essay_ids) != len(documents):
         raise ValueError("Each (corpus, essay ID) must identify a single Document.")
 
@@ -181,7 +258,8 @@ def build_dataset(
         settings["generation"] = generation_config
     settings = json.loads(json.dumps(settings))
     fingerprint = json.dumps(
-        [PREPROCESSING_VERSION, settings, [asdict(doc) for doc in documents]], sort_keys=True
+        [PREPROCESSING_VERSION, "normalized-split-keys", settings, [asdict(doc) for doc in documents]],
+        sort_keys=True,
     )
     input_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
     path = config.output_dir / "dataset.json"
@@ -190,10 +268,32 @@ def build_dataset(
 
     if config.incomplete_triplet_rule != "exclude" or not 0 <= config.length_tolerance <= 1 or not 0 <= config.overlap_threshold <= 1 or config.overlap_ngram_size < 1:
         raise ValueError("Invalid rejection configuration.")
-    paragraphs, requests = _paragraphs_and_requests(documents, config)
-    prepare_requests = getattr(generator, "prepare_requests", None)
-    if callable(prepare_requests):
-        requests = list(prepare_requests(requests))
+    model_count = config.held_out_model_triplets
+    if model_count < 0:
+        raise ValueError("Held-out model triplet count must be nonnegative.")
+    essay_splits = split_essays(
+        documents, seed=config.split_seed, held_out_corpus=config.held_out_corpus,
+        held_out_discipline=config.held_out_discipline,
+    )
+    retained = [doc for doc in documents if essay_key(doc) in essay_splits.assignments]
+    paragraphs, requests = _paragraphs_and_requests(retained, config)
+    model_candidates = [
+        row["triplet_id"] for row in paragraphs
+        if row["triplet_id"] is not None
+        and essay_splits.assignments[row["metadata"]["corpus"], row["metadata"]["essay_id"]] == "test"
+        and (row["metadata"]["corpus"], row["metadata"]["essay_id"]) not in essay_splits.holdouts
+    ]
+    if model_count and not model_candidates:
+        raise ValueError("Requested unseen-model holdout has no eligible test triplets.")
+    unseen_model_contexts = set(Random(config.split_seed).sample(
+        model_candidates, min(model_count, len(model_candidates)),
+    ))
+    held_out_models: dict[AISource, str] = {
+        "Claude": config.held_out_claude_model, "ChatGPT": config.held_out_chatgpt_model,
+    }
+    reserved_models = set(held_out_models.values()) | set(getattr(generator, "held_out_models", ()))
+    requests = _prepare_split_requests(generator, requests, unseen_model_contexts,
+                                       held_out_models, reserved_models)
     outcomes = _generate(generator, requests)
 
     human = {p["triplet_id"]: p["text"] for p in paragraphs if p["triplet_id"]}
@@ -227,12 +327,28 @@ def build_dataset(
         rows.append(paragraph)
         for request, text in counterparts.get(triplet_id or "", []):
             counterpart = paragraph.copy()
-            counterpart["paragraph_id"] = request.request_id
+            counterpart["paragraph_id"] = f"{triplet_id}:{request.source}"
             counterpart["text"] = text
             counterpart["source"] = request.source
             rows.append(counterpart)
 
-    essay_splits = split_essays(documents)
+    test_slices = _test_slices(rows, essay_splits.holdouts, unseen_model_contexts)
+    requested_slices = (
+        ("unseen-corpus", config.held_out_corpus),
+        ("unseen-discipline", config.held_out_discipline),
+        ("unseen-model", model_count),
+    )
+    for name, requested in requested_slices:
+        if requested and name not in test_slices:
+            raise ValueError(f"Requested {name} holdout has no complete assessed triplets.")
+    context_splits = {
+        row["triplet_id"]: essay_splits.assignments[row["metadata"]["corpus"], row["metadata"]["essay_id"]]
+        for row in paragraphs if row["triplet_id"] is not None
+    }
+    if any(entry["model"] in reserved_models and context_splits[entry["writing_context_id"]] != "test"
+           for entry in manifest):
+        raise ValueError("Held-out models cannot appear in train or validation.")
+
     dataset = FrozenDataset(
         input_hash=input_hash,
         config=settings,
@@ -244,9 +360,16 @@ def build_dataset(
         generation_manifest=tuple(manifest),
         rejection_audit=tuple(entry for entry in manifest if not entry["accepted"]),
         split_manifest={
-            row["paragraph_id"]: essay_splits[row["metadata"]["corpus"], row["metadata"]["essay_id"]]
+            row["paragraph_id"]: essay_splits.assignments[
+                row["metadata"]["corpus"], row["metadata"]["essay_id"]
+            ]
             for row in rows
         },
+        split_exclusions=essay_splits.exclusions,
+        split_exclusion_counts=essay_splits.exclusion_counts,
+        split_counts=essay_splits.counts,
+        split_proportions=essay_splits.proportions,
+        test_slices=test_slices,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:

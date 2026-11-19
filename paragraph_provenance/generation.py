@@ -6,6 +6,7 @@ from typing import Literal, Protocol
 type AISource = Literal["Claude", "ChatGPT"]
 type Source = Literal["Human", "Claude", "ChatGPT"]
 type PromptStyle = Literal["plain", "undergrad persona", "humanize", "expand-notes", "L2 persona"]
+type Temperature = float | Literal["provider-default"]
 
 SOURCES: tuple[Source, ...] = ("Human", "Claude", "ChatGPT")
 AI_SOURCES: tuple[AISource, ...] = ("Claude", "ChatGPT")
@@ -25,7 +26,7 @@ class GenerationRequest:
     source: AISource
     model: str
     prompt_style: PromptStyle
-    temperature: float
+    temperature: Temperature
     request_id: str
 
 

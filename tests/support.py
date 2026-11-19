@@ -1,4 +1,7 @@
+import json
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from paragraph_provenance.generation import GeneratedText, GenerationFailure, GenerationRequest
 from paragraph_provenance.scoring import ParagraphScore
@@ -31,3 +34,117 @@ class StubScorer:
 
     def score(self, paragraphs: Sequence[str]) -> Sequence[ParagraphScore]:
         return [self.scores[text] for text in paragraphs]
+
+
+class ClaudeBatchStub:
+    def __init__(self, *, input_tokens=100, text="The library lends gardening tools."):
+        self.batches = []
+        self.input_tokens = input_tokens
+        self.text = text
+        self.interrupt_create = False
+        self.interrupt_poll = False
+        self.refuse_connection = False
+        self.messages = SimpleNamespace(batches=self)
+
+    def create(self, *, requests):
+        if self.refuse_connection:
+            raise ConnectionRefusedError("Synthetic refused connection")
+        self.batches.append(requests)
+        if self.interrupt_create:
+            self.interrupt_create = False
+            raise ConnectionError("Synthetic lost create response")
+        return SimpleNamespace(id=str(len(self.batches)))
+
+    def retrieve(self, batch_id):
+        if self.interrupt_poll:
+            self.interrupt_poll = False
+            raise ConnectionError("Synthetic polling interruption")
+        return SimpleNamespace(
+            id=batch_id, processing_status="ended",
+            created_at=datetime.now(timezone.utc),
+            ended_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            request_counts=SimpleNamespace(
+                processing=0, succeeded=len(self.batches[int(batch_id) - 1]),
+                errored=0, canceled=0, expired=0,
+            ),
+        )
+
+    def list(self):
+        return [self.retrieve(str(index)) for index in range(1, len(self.batches) + 1)]
+
+    def results(self, batch_id):
+        for request in self.batches[int(batch_id) - 1]:
+            message = {
+                "type": "succeeded",
+                "message": {
+                    "content": [{"type": "text", "text": self.text}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": self.input_tokens, "output_tokens": 20},
+                },
+            }
+            yield SimpleNamespace(
+                custom_id=request["custom_id"],
+                result=SimpleNamespace(model_dump=lambda *, mode: message),
+            )
+
+
+class OpenAIBatchStub:
+    def __init__(self):
+        self.batches = SimpleNamespace(create=self.create_batch, retrieve=self.jobs_get, list=self.list_jobs)
+        self.files = SimpleNamespace(create=self.create_file, content=self.file_content)
+        self.jobs = {}
+        self.contents = {}
+        self.sent = []
+        self.lose_response = False
+        self.skip_last = False
+        self.unknown_missing_cost = False
+
+    def create_file(self, *, file, purpose):
+        assert purpose == "batch"
+        name, data = file
+        self.contents[name] = data.decode("utf-8")
+        return SimpleNamespace(id=name)
+
+    def file_content(self, file_id):
+        return SimpleNamespace(text=self.contents[file_id])
+
+    def create_batch(self, *, input_file_id, endpoint, completion_window, metadata):
+        assert endpoint == "/v1/chat/completions" and completion_window == "24h"
+        requests = [json.loads(line) for line in self.contents[input_file_id].splitlines()]
+        self.sent.extend(requests)
+        job_id = f"batch_{len(self.jobs) + 1}"
+        output_id = f"{job_id}_output"
+        processed = requests[:-1] if self.skip_last else requests
+        self.contents[output_id] = "\n".join(json.dumps({
+            "custom_id": request["custom_id"],
+            "response": {"status_code": 200, "body": {
+                "usage": {
+                    "prompt_tokens": 120, "completion_tokens": 30,
+                    "prompt_tokens_details": {"cached_tokens": 20, "cache_write_tokens": 40},
+                },
+                "choices": [{"finish_reason": "stop", "message": {
+                    "content": "Library workshops teach neighbours to repair broken appliances, "
+                               "which saves money and gives them a reason to meet regularly.",
+                }}],
+            }},
+        }) for request in processed)
+        job = SimpleNamespace(
+            id=job_id, status="expired" if self.skip_last else "completed",
+            metadata=metadata, endpoint=endpoint, input_file_id=input_file_id,
+            output_file_id=output_id, error_file_id=None,
+            request_counts=SimpleNamespace(
+                total=len(requests), completed=len(requests) if self.unknown_missing_cost else len(processed),
+                failed=0,
+            ),
+            completed_at=1_800_000_000, cancelled_at=None, expired_at=None, failed_at=None,
+        )
+        self.jobs[job_id] = job
+        if self.lose_response:
+            raise ConnectionError("Synthetic lost create response")
+        return job
+
+    def jobs_get(self, batch_id):
+        return self.jobs[batch_id]
+
+    def list_jobs(self):
+        return list(self.jobs.values())

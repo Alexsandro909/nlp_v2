@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -45,6 +46,11 @@ class DatasetConfig:
     chatgpt_model: str = "scripted-chatgpt"
     prompt_style: PromptStyle = "plain"
     temperature: float = 0.0
+    length_tolerance: float = 0.3
+    overlap_ngram_size: int = 3
+    overlap_threshold: float = 0.8
+    meta_text_patterns: tuple[str, ...] = (r"(?i)\bhere(?:'s| is) (?:the |a )?(?:next )?paragraph\s*:",)
+    incomplete_triplet_rule: str = "exclude"
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,9 @@ class FrozenDataset:
     generation_manifest: tuple[GenerationEntry, ...]
     rejection_audit: tuple[GenerationEntry, ...]
     split_manifest: dict[str, Split]
+    config: dict
+    rejection_counts: dict[str, int]
+    incomplete_triplet_count: int
 
     def paragraphs_for(self, split: Split) -> tuple[ParagraphRow, ...]:
         return tuple(
@@ -70,6 +79,9 @@ class FrozenDataset:
             generation_manifest=tuple(payload["generation_manifest"]),
             rejection_audit=tuple(payload["rejection_audit"]),
             split_manifest=payload["split_manifest"],
+            config=payload["config"],
+            rejection_counts=payload["rejection_counts"],
+            incomplete_triplet_count=payload["incomplete_triplet_count"],
         )
 
 
@@ -151,21 +163,28 @@ def build_dataset(
 
     settings = asdict(config)
     del settings["output_dir"]
+    settings = json.loads(json.dumps(settings))
     fingerprint = json.dumps([settings, [asdict(doc) for doc in documents]], sort_keys=True)
     input_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
     path = config.output_dir / "dataset.json"
     if path.exists():
         return _load_matching(config.output_dir, input_hash)
 
+    if config.incomplete_triplet_rule != "exclude" or not 0 <= config.length_tolerance <= 1 or not 0 <= config.overlap_threshold <= 1 or config.overlap_ngram_size < 1:
+        raise ValueError("Invalid rejection configuration.")
     paragraphs, requests = _paragraphs_and_requests(documents, config)
     outcomes = _generate(generator, requests)
 
+    human = {p["triplet_id"]: p["text"] for p in paragraphs if p["triplet_id"]}
     manifest = []
     counterparts: dict[str, list[tuple[GenerationRequest, str]]] = {}
     for request in requests:
         outcome = outcomes[request.request_id]
         context_id = request.writing_context.context_id
-        counterparts.setdefault(context_id, []).append((request, normalize(outcome.text)))
+        text = normalize(outcome.text)
+        reason = _rejection_reason(outcome.text, text, human[context_id], request.target_length, config)
+        if reason == "accepted":
+            counterparts.setdefault(context_id, []).append((request, text))
         manifest.append(GenerationEntry(
             request_id=request.request_id,
             writing_context_id=context_id,
@@ -174,13 +193,15 @@ def build_dataset(
             prompt_style=request.prompt_style,
             temperature=request.temperature,
             date=outcome.date,
-            accepted=True,
-            reason="accepted",
+            accepted=reason == "accepted",
+            reason=reason,
         ))
 
     rows = []
     for paragraph in paragraphs:
         triplet_id = paragraph["triplet_id"]
+        if triplet_id is not None and len(counterparts.get(triplet_id, [])) != len(AI_SOURCES):
+            continue
         rows.append(paragraph)
         for request, text in counterparts.get(triplet_id or "", []):
             counterpart = paragraph.copy()
@@ -192,6 +213,9 @@ def build_dataset(
     essay_splits = split_essays(documents)
     dataset = FrozenDataset(
         input_hash=input_hash,
+        config=settings,
+        rejection_counts={reason: sum(e["reason"] == reason for e in manifest) for reason in ("meta_text", "length", "overlap")},
+        incomplete_triplet_count=sum(len(counterparts.get(t, [])) != len(AI_SOURCES) for t in human),
         paragraphs=tuple(rows),
         generation_manifest=tuple(manifest),
         rejection_audit=tuple(entry for entry in manifest if not entry["accepted"]),
@@ -221,3 +245,19 @@ def _load_matching(output_dir: Path, input_hash: str) -> FrozenDataset:
     if dataset.input_hash != input_hash:
         raise ValueError("Dataset inputs changed. Choose a new output directory.")
     return dataset
+
+
+def _rejection_reason(raw: str, text: str, human: str, target: int, config: DatasetConfig) -> str:
+    if any(re.search(pattern, raw) for pattern in config.meta_text_patterns):
+        return "meta_text"
+    length = len(text.split())
+    if length < target * (1 - config.length_tolerance) or length > target * (1 + config.length_tolerance):
+        return "length"
+    def ngrams(value: str) -> set[tuple[str, ...]]:
+        words = re.findall(r"\w+", value.casefold())
+        return {tuple(words[i:i + config.overlap_ngram_size]) for i in range(len(words) - config.overlap_ngram_size + 1)}
+    generated, original = ngrams(text), ngrams(human)
+    if generated and len(generated & original) / len(generated) > config.overlap_threshold:
+        return "overlap"
+    return "accepted"
+

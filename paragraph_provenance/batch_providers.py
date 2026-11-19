@@ -1,5 +1,7 @@
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 
 from anthropic import Anthropic, APIStatusError as AnthropicStatusError
@@ -9,6 +11,13 @@ from .generation import AISource
 
 type Payload = dict[str, Any]
 type Result = tuple[str, str, int | None]  # text, failure reason, nanodollars
+
+
+@dataclass(frozen=True)
+class BatchResults:
+    rows: Mapping[str, Payload]
+    date: str
+    validation_failed: bool = False
 
 
 class SubmissionRejected(Exception):
@@ -43,14 +52,17 @@ def submit(source: AISource, client: Any, lines: Sequence[Payload], reference: s
 
 def results(
     source: AISource, client: Any, batch_id: str,
-) -> Mapping[str, Payload] | None:
+) -> BatchResults | None:
     if source == "Claude":
-        if client.messages.batches.retrieve(batch_id).processing_status != "ended":
+        job = client.messages.batches.retrieve(batch_id)
+        if job.processing_status != "ended":
             return None
-        return {
+        rows = {
             item.custom_id: item.result.model_dump(mode="json")
             for item in client.messages.batches.results(batch_id)
         }
+        date = job.ended_at or datetime.now(timezone.utc)
+        return BatchResults(rows, date.isoformat())
     job = client.batches.retrieve(batch_id)
     if job.status not in {"completed", "failed", "expired", "cancelled"}:
         return None
@@ -60,10 +72,9 @@ def results(
             for line in client.files.content(file_id).text.splitlines():
                 row = json.loads(line)
                 rows[row["custom_id"]] = row
-    if job.status == "failed":
-        # OpenAI's failed status means validation failed prior to processing.
-        rows[""] = {"validation_failed": True}
-    return rows
+    timestamp = job.completed_at or job.expired_at or job.cancelled_at or job.failed_at
+    date = datetime.fromtimestamp(timestamp, timezone.utc) if timestamp else datetime.now(timezone.utc)
+    return BatchResults(rows, date.isoformat(), validation_failed=job.status == "failed")
 
 
 def default_client(source: AISource) -> Anthropic | OpenAI:
@@ -86,6 +97,8 @@ def read_result(source: AISource, row: Payload, rates: list[int]) -> Result:
                 + (usage.get("cache_read_input_tokens") or 0) * cached_rate)
         # These requests do not opt into cache writes.
         text = "".join(block["text"] for block in message["content"] if block["type"] == "text")
+        if message["stop_reason"] == "max_tokens":
+            return text, "output reached token limit", cost
         reason = "" if text.strip() and message["stop_reason"] != "refusal" else "no usable text"
         return text, reason, cost
 
@@ -107,4 +120,6 @@ def read_result(source: AISource, row: Payload, rates: list[int]) -> Result:
             + usage["completion_tokens"] * output_rate)
     choices = body.get("choices") or []
     text = choices[0]["message"].get("content") if choices else None
+    if choices and choices[0].get("finish_reason") == "length":
+        return text or "", "output reached token limit", cost
     return text or "", "" if text and text.strip() else "no usable text", cost

@@ -1,4 +1,5 @@
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from paragraph_provenance.generation import GeneratedText, GenerationFailure, GenerationRequest
@@ -38,18 +39,24 @@ class ClaudeBatchStub:
     def __init__(self, *, input_tokens=100):
         self.batches = []
         self.input_tokens = input_tokens
+        self.interrupt_create = False
         self.interrupt_poll = False
         self.messages = SimpleNamespace(batches=self)
 
     def create(self, *, requests):
         self.batches.append(requests)
+        if self.interrupt_create:
+            self.interrupt_create = False
+            raise ConnectionError("Synthetic lost create response")
         return SimpleNamespace(id=str(len(self.batches)))
 
     def retrieve(self, batch_id):
         if self.interrupt_poll:
             self.interrupt_poll = False
             raise ConnectionError("Synthetic polling interruption")
-        return SimpleNamespace(processing_status="ended")
+        return SimpleNamespace(
+            processing_status="ended", ended_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
 
     def results(self, batch_id):
         for request in self.batches[int(batch_id) - 1]:

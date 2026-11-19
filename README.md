@@ -83,10 +83,12 @@ the [OpenAI pricing table](https://developers.openai.com/api/docs/pricing) and
 the [ChatGPT model and limits guide](https://help.openai.com/en/articles/20001354-gpt-6-and-other-models-in-chatgpt).
 
 Set `GENERATION_LEDGER_PATH` to the same absolute SQLite path in every
-checkout that shares the US$20 cap. The default is
-`artifacts/generation.sqlite3` at the checkout root. Set the pilot to the
-main checkout's ledger to carry over verification spend. The ledger holds the
-request settings, submitted job IDs, raw successful outputs and charges. It
+independent clone that shares the US$20 cap. The default is
+`artifacts/generation.sqlite3` at the checkout root. Linked Git worktrees
+default to the main checkout's ledger. Set the pilot to the main checkout's
+ledger to carry over verification spend. The ledger's `generation_manifest`
+view exposes each attempt with its effective provider payload, date from the
+provider batch, raw output when available, and charge or reservation. It
 contains Writing contexts and belongs in private artifacts.
 
 Before submitting, the Generator prints and reserves a conservative estimate
@@ -94,7 +96,11 @@ for all new requests against the combined cap. It replaces each reservation
 with the usage charge when available. It reuses completed outcomes and resumes
 polling submitted jobs. If creation had an ambiguous result, the reservation
 stays in place and the run requires reconciliation with the provider before
-resubmission. A provider failure known to have cost zero can be retried.
+resubmission. After confirming the matching remote job, call
+`generator.resume_submission(local_job_id, provider_batch_id)` and rerun
+with the same requests. A provider failure known to have cost zero can be
+retried. A charged failure is recorded and reused. Keep the request settings
+stable when resuming a request ID.
 
 With the API keys and shared ledger configured, run the synthetic live check
 with `uv run python -m scripts.verify_batch_generation`. It runs provider

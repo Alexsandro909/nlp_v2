@@ -9,7 +9,7 @@ from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from . import batch_providers as providers
 from .generation import AISource, GeneratedText, GenerationFailure, GenerationRequest
@@ -22,6 +22,22 @@ type Outcome = GeneratedText | GenerationFailure
 
 class SpendCapExceeded(RuntimeError):
     pass
+
+
+class SubmissionUncertain(RuntimeError):
+    def __init__(self, job_id: str):
+        self.job_id = job_id
+        super().__init__(f"Batch {job_id} is awaiting provider submission reconciliation.")
+
+
+class StoredSettings(NamedTuple):
+    request: dict[str, Any]
+    line: providers.Payload
+    rates: list[int]
+
+    @classmethod
+    def load(cls, stored: str) -> "StoredSettings":
+        return cls(*json.loads(stored))
 
 
 @dataclass(frozen=True)
@@ -46,8 +62,8 @@ class BatchGenerator:
         poll_seconds: float = 30,
     ):
         self.config = config or GenerationConfig()
-        default = Path(__file__).resolve().parents[1] / "artifacts" / "generation.sqlite3"
-        self.ledger_path = ledger_path or Path(os.environ.get("GENERATION_LEDGER_PATH", default))
+        configured_path = os.environ.get("GENERATION_LEDGER_PATH")
+        self.ledger_path = ledger_path or (Path(configured_path) if configured_path else _default_ledger())
         self.clients = {} if clients is None else dict(clients)
         self.use_default_clients = clients is None
         self.poll_seconds = poll_seconds
@@ -105,6 +121,13 @@ class BatchGenerator:
                 PRIMARY KEY (job, request_id)
             );
             CREATE INDEX IF NOT EXISTS attempts_by_request ON attempts (request_id);
+            CREATE VIEW IF NOT EXISTS generation_manifest AS
+                SELECT attempts.request_id, jobs.source,
+                       json_extract(settings, '$[0]') AS request,
+                       json_extract(settings, '$[1]') AS provider_payload,
+                       jobs.remote_id AS provider_batch_id, jobs.state,
+                       outcome, charge / 1000000000.0 AS charged_or_reserved_usd
+                FROM attempts JOIN jobs ON jobs.id = attempts.job;
         """)
         return db
 
@@ -122,7 +145,9 @@ class BatchGenerator:
                 SELECT * FROM attempts WHERE request_id = ? ORDER BY rowid DESC LIMIT 1
             """, (request.request_id,)).fetchone()
             if existing:
-                if json.loads(existing["settings"])[:2] != json.loads(entry.settings)[:2]:
+                stored = StoredSettings.load(existing["settings"])
+                current = StoredSettings.load(entry.settings)
+                if stored.request != current.request or stored.line != current.line:
                     raise ValueError(f"Generation settings changed for {request.request_id!r}.")
                 if existing["outcome"] is None:
                     jobs[existing["job"]] = None
@@ -168,10 +193,22 @@ class BatchGenerator:
                 complete.update(self._finish(db, job))
         return {request.request_id: complete[request.request_id] for request in requests}
 
+    def resume_submission(self, job_id: str, provider_batch_id: str) -> None:
+        """Attach a provider batch ID after matching a lost create response."""
+        if not provider_batch_id.strip():
+            raise ValueError("A provider batch ID is required.")
+        with closing(self._connect()) as db, db:
+            changed = db.execute("""
+                UPDATE jobs SET remote_id = ?, state = 'submitted'
+                WHERE id = ? AND state = 'submitting'
+            """, (provider_batch_id, job_id)).rowcount
+            if not changed:
+                raise ValueError("The local batch is not awaiting reconciliation.")
+
     def _finish(self, db: sqlite3.Connection, job_id: str) -> dict[str, Outcome]:
         job = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if job["state"] == "submitting":
-            raise RuntimeError(f"Batch {job_id} is awaiting provider submission reconciliation.")
+            raise SubmissionUncertain(job_id)
         if job["state"] != "finished":
             self._collect(db, job)
         return {
@@ -186,7 +223,7 @@ class BatchGenerator:
             self.clients[source] = providers.default_client(source)
         client = self.clients[source]
         entries = db.execute("SELECT * FROM attempts WHERE job = ?", (job_id,)).fetchall()
-        settings = [json.loads(entry["settings"]) for entry in entries]
+        settings = [StoredSettings.load(entry["settings"]) for entry in entries]
         remote_id = job["remote_id"]
         if job["state"] == "reserved":
             with db:
@@ -197,55 +234,73 @@ class BatchGenerator:
                 self._finish(db, job_id)
                 return
             try:
-                remote_id = providers.submit(source, client, [item[1] for item in settings], job_id)
+                remote_id = providers.submit(source, client, [item.line for item in settings], job_id)
             except providers.SubmissionRejected as exc:
                 self._record(db, job_id, [(entry, ("", str(exc), 0)) for entry in entries])
                 return
             except Exception:
-                raise RuntimeError(f"Submission status for batch {job_id} is unknown.") from None
+                raise SubmissionUncertain(job_id) from None
             with db:
                 db.execute("UPDATE jobs SET remote_id = ?, state = 'submitted' WHERE id = ?",
                            (remote_id, job_id))
             print(f"{source} batch submitted ({len(entries)} requests).", flush=True)
 
         try:
-            rows = providers.results(source, client, remote_id)
-            while rows is None:
+            batch = providers.results(source, client, remote_id)
+            while batch is None:
                 time.sleep(self.poll_seconds)
-                rows = providers.results(source, client, remote_id)
+                batch = providers.results(source, client, remote_id)
             outcomes = []
-            for entry, (_, line, rates) in zip(entries, settings, strict=True):
-                row = rows.get(line["custom_id"])
+            for entry, item in zip(entries, settings, strict=True):
+                row = batch.rows.get(item.line["custom_id"])
                 if row is None:
-                    cost = 0 if "" in rows else None
+                    cost = 0 if batch.validation_failed else None
                     result = "", "provider returned no result", cost
                 else:
-                    result = providers.read_result(source, row, rates)
+                    result = providers.read_result(source, row, item.rates)
                 outcomes.append((entry, result))
         except Exception:
             raise RuntimeError(f"Could not read results for batch {job_id}. Rerun to resume.") from None
-        self._record(db, job_id, outcomes)
+        self._record(db, job_id, outcomes, date=batch.date)
 
     @staticmethod
     def _record(
         db: sqlite3.Connection, job_id: str, outcomes: Sequence[tuple[sqlite3.Row, providers.Result]],
+        *, date: str | None = None,
     ) -> None:
-        date = datetime.now(timezone.utc).isoformat()
+        date = date or datetime.now(timezone.utc).isoformat()
         with db:
             for entry, (text, reason, cost) in outcomes:
                 amount = None if cost is None else cost / NANODOLLARS
                 outcome = GenerationFailure(reason, date, amount) if reason else GeneratedText(text, date, amount)
+                record = asdict(outcome)
+                if reason and text:
+                    record["raw_text"] = text
                 db.execute("""
                     UPDATE attempts SET charge = ?, outcome = ?, retryable = ?
                     WHERE job = ? AND request_id = ? AND outcome IS NULL
-                """, (entry["charge"] if cost is None else cost, json.dumps(asdict(outcome)),
+                """, (entry["charge"] if cost is None else cost, json.dumps(record),
                       bool(reason and cost == 0), job_id, entry["request_id"]))
             db.execute("UPDATE jobs SET state = 'finished' WHERE id = ?", (job_id,))
 
 
 def _outcome(stored: str) -> Outcome:
     fields = json.loads(stored)
+    fields.pop("raw_text", None)
     return GeneratedText(**fields) if "text" in fields else GenerationFailure(**fields)
+
+
+def _default_ledger() -> Path:
+    root = Path(__file__).resolve().parents[1]
+    git_marker = root / ".git"
+    if git_marker.is_file():
+        git_dir = root / git_marker.read_text(encoding="utf-8").strip().removeprefix("gitdir: ")
+        common_marker = git_dir / "commondir"
+        if common_marker.is_file():
+            common_dir = (git_dir / common_marker.read_text(encoding="utf-8").strip()).resolve()
+            if common_dir.name == ".git":
+                root = common_dir.parent
+    return root / "artifacts" / "generation.sqlite3"
 
 
 def _batch_chunks(entries: Sequence[Prepared]) -> Iterator[list[Prepared]]:

@@ -3,13 +3,34 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from paragraph_provenance.batch_generation import BatchGenerator, SpendCapExceeded
+from paragraph_provenance.batch_generation import BatchGenerator, SpendCapExceeded, SubmissionUncertain
 from paragraph_provenance.generation import GenerationRequest, WritingContext
 from paragraph_provenance.generation_config import GenerationConfig
 from tests.support import ClaudeBatchStub
 
 
 class BatchGenerationTests(unittest.TestCase):
+    def test_lost_create_response_can_be_reconciled_without_resubmitting(self):
+        context = WritingContext("synthetic:1:0", "Write about libraries.", ())
+        request = GenerationRequest(
+            context, 20, "Claude", "claude-sonnet-5-5", "plain", 0.5, "synthetic:1:0:Claude",
+        )
+        provider = ClaudeBatchStub()
+        provider.interrupt_create = True
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "generation.sqlite3"
+            generator = BatchGenerator(ledger_path=path, clients={"Claude": provider})
+            with self.assertRaises(SubmissionUncertain) as error:
+                generator.generate([request])
+            local_job_id = error.exception.job_id
+            resumed = BatchGenerator(ledger_path=path, clients={"Claude": provider})
+            with self.assertRaises(SubmissionUncertain):
+                resumed.generate([request])
+            resumed.resume_submission(local_job_id, "1")
+            returned = resumed.generate([request])
+            self.assertAlmostEqual(returned[request.request_id].cost_usd, 0.0002)
+            self.assertEqual(len(provider.batches), 1)
+
     def test_cost_from_a_previous_run_counts_against_the_other_provider(self):
         config = GenerationConfig()
         claude, openai = "claude-sonnet-5-5", "gpt-6-luna"
@@ -52,6 +73,7 @@ class BatchGenerationTests(unittest.TestCase):
             self.assertEqual(returned[first.request_id], original[first.request_id])
             self.assertEqual(returned[second.request_id].text, "The library lends gardening tools.")
             self.assertAlmostEqual(returned[second.request_id].cost_usd, 0.0002)
+            self.assertEqual(returned[second.request_id].date, "2026-01-01T00:00:00+00:00")
             self.assertEqual(len(provider.batches), 2)
             self.assertEqual(resumed.estimate_cost([first, second]), 0)
             self.assertNotIn("temperature", provider.batches[0][0]["params"])

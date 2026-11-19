@@ -60,6 +60,13 @@ raises an error listing the failed request IDs and leaves the output directory
 available for retry. A rejection refers to text that was generated and then
 refused during dataset building.
 
+Incomplete triplets are excluded as a whole, preserving strictly matched classes.
+The frozen dataset records rejection patterns, length tolerance, n-gram settings,
+per-rule rejection counts and the number of incomplete triplets.
+
+By default, generated length must be within +/-30% of the target, and trigram
+overlap above 0.8 is rejected.
+
 ## Batch generation
 
 Pass `BatchGenerator(GenerationConfig(seed=42), ledger_path=shared_path)` to

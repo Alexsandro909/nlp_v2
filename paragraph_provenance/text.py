@@ -4,7 +4,13 @@ from dataclasses import dataclass
 
 
 # Increment whenever segmentation or normalization changes.
-PREPROCESSING_VERSION = 2
+PREPROCESSING_VERSION = 3
+
+_CORPUS_MARKER = re.compile(r"<(?:/?quote|R|\?|\*|blank)>")
+_LINK_DEFINITION = re.compile(
+    r"""\[[^\[\]]+\]:[ \t]*(?:<[^<>\n]*>|[^\s<>]+)"""
+    r"""(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?"""
+)
 
 
 @dataclass(frozen=True)
@@ -44,7 +50,7 @@ def segment(document: str) -> tuple[Block, ...]:
             kind = "heading"
         elif re.match(r"^>\s*", line):
             kind = "block quote"
-        elif _reference_entry(line):
+        elif _LINK_DEFINITION.fullmatch(line) or _reference_entry(line):
             kind = "reference entry"
         elif re.match(r"^(?:[-*+•–—]\s+|\d{1,3}[.)]\s+)", line):
             kind = "bullet item"
@@ -56,10 +62,17 @@ def segment(document: str) -> tuple[Block, ...]:
 
 def normalize(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
-    text = re.sub(r"!?\[([^]]+)\]\((?:[^()]|\([^()]*\))*\)", r"\1", text)
+    text = "\n".join(
+        line for line in text.splitlines() if not _LINK_DEFINITION.fullmatch(line.strip())
+    )
+    text = re.sub(
+        r"!?\[([^\[\]\n]+)\](?:\((?:[^()\n]|\([^()\n]*\))*\)|\[[^\[\]\n]*\])",
+        r"\1", text,
+    )
+    text = _CORPUS_MARKER.sub("", text)
     text = re.sub(
         r"\b(?:(?i:Generic_\w+|ANON_\w+|STUDENT_\w+)|[A-Z]+(?:_[A-Z0-9]+)*_NAME)\b"
-        r"|@[A-Za-z]+\d*|</?[A-Za-z?][^>]*>|\[(?:\*\*[^]]+\*\*|(?i:anon|name|place)[^]]*)\]",
+        r"|@[A-Za-z]+\d*|\[(?:\*\*[^]]+\*\*|(?i:anon|name|place)[^]]*)\]",
         "", text,
     )
     text = text.translate(str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"',

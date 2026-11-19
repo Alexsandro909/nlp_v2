@@ -190,3 +190,43 @@ class WalkingSkeletonTests(unittest.TestCase):
         text = 'A\u2010B\u2011C\u2013D\u2014E\u2212F-G [link](https://example.com/a_(b)).'
         result = assess(text, StubScorer({expected: ParagraphScore(0.1, 0.5)}), DecisionSettings())
         self.assertEqual(result.blocks[0].verdict, 'Human')
+
+    def test_assessment_removes_corpus_markers_and_preserves_comparisons(self):
+        from paragraph_provenance.assessment import DecisionSettings, assess
+        from paragraph_provenance.scoring import ParagraphScore
+
+        comparison = "For x<y and y>z, the result changes."
+        document = f"{comparison}\nWe <*> kept <quote>this</quote> <blank> example."
+        scorer = StubScorer({
+            comparison: ParagraphScore(0.1, 0.5),
+            "We kept this example.": ParagraphScore(0.1, 0.5),
+        })
+
+        result = assess(document, scorer, DecisionSettings())
+
+        self.assertEqual([block.verdict for block in result.blocks], ["Human", "Human"])
+
+    def test_reference_markdown_is_removed_at_build_and_assessment(self):
+        from dataclasses import replace
+
+        from paragraph_provenance.assessment import DecisionSettings, assess
+        from paragraph_provenance.scoring import ParagraphScore
+
+        document = "Read [this][paper].\n\n[paper]: http://example.com/paper"
+        generated = GeneratedText(document, "2026-01-01")
+        generator = ScriptedGenerator({
+            f"PELIC:1:0:{source}": generated for source in ("Claude", "ChatGPT")
+        })
+        human = replace(self.corpora[0][0], text="Study carefully.")
+
+        dataset = build_dataset(((human,),), generator, self.config)
+        self.assertEqual(
+            [row["text"] for row in dataset.paragraphs
+             if row["triplet_id"] == "PELIC:1:0" and row["source"] != "Human"],
+            ["Read this.", "Read this."],
+        )
+
+        scorer = StubScorer({"Read this.": ParagraphScore(0.1, 0.5)})
+        result = assess(document, scorer, DecisionSettings())
+        self.assertEqual([block.verdict for block in result.blocks], ["Human", None])
+        self.assertTrue(result.blocks[1].block.not_assessed)

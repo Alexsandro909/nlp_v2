@@ -71,6 +71,18 @@ class PilotCommandTests(unittest.TestCase):
                     self.assertEqual(evaluate(scorer, dataset, ("test",), settings).macro_f1["test"],
                                      test_metrics[name])
 
+            unused_generator = ScriptedGenerator({})
+            stderr = StringIO()
+            with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                main(
+                    ["--corpora-root", str(root / "corpora"), "--corpus", "pelic",
+                     "--output-dir", str(root / "artifacts" / "missing"), "--eval-set", "eval-only"],
+                    generator=unused_generator,
+                )
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("Requested evaluation set 'eval-only' has no assessable Paragraphs", stderr.getvalue())
+            self.assertEqual(unused_generator.requests, {})
+
     def test_invalid_options_are_rejected_before_generation(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -80,6 +92,9 @@ class PilotCommandTests(unittest.TestCase):
                 (["--eval-set", "tset"], "invalid choice"),
                 (["--corpus", "icnale"], "Corpus root is not a directory"),
                 (["--ledger", str(root / "missing.sqlite3")], "Cannot open generation ledger"),
+                (["--eval-set", "unseen-corpus"], "requires --held-out-corpus"),
+                (["--eval-set", "unseen-discipline"], "built-in readers lack discipline labels"),
+                (["--eval-set", "unseen-model", "--held-out-model-triplets", "0"], "must be positive"),
             ):
                 with self.subTest(options=options):
                     stderr = StringIO()

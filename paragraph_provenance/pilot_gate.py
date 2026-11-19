@@ -30,6 +30,7 @@ _READERS = {
 }
 _EVAL_SETS = ("train", "validation", "test", "eval-only", "unseen-corpus",
               "unseen-discipline", "unseen-model")
+_DEFAULT_HELD_OUT_MODEL_TRIPLETS = 33
 
 
 def _select_documents(
@@ -72,10 +73,31 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--eval-set", choices=_EVAL_SETS, action="append",
                         help="Also report metrics for this named split or slice.")
+    parser.add_argument("--held-out-corpus", choices=tuple(_READERS),
+                        help="Reserve this selected corpus for the unseen-corpus slice.")
+    parser.add_argument("--held-out-discipline",
+                        help="Reserve a labelled discipline; the built-in readers lack discipline labels.")
+    parser.add_argument("--held-out-model-triplets", type=int,
+                        help="Reserve this many test triplets for the held-out model pair. "
+                             "Defaults to 33 with --eval-set unseen-model.")
     args = parser.parse_args(argv)
     if args.target_triplets < 1:
         parser.error("--target-triplets must be positive")
     roots = {name: args.corpora_root / name for name in dict.fromkeys(args.corpus or _READERS)}
+    requested = tuple(dict.fromkeys(args.eval_set or ()))
+    if args.held_out_corpus is None and "unseen-corpus" in requested:
+        parser.error("--eval-set unseen-corpus requires --held-out-corpus.")
+    if args.held_out_corpus is not None and args.held_out_corpus not in roots:
+        parser.error("--held-out-corpus must be among the selected corpora.")
+    if args.held_out_discipline is None and "unseen-discipline" in requested:
+        parser.error("--eval-set unseen-discipline requires --held-out-discipline and labelled "
+                     "input. The built-in readers lack discipline labels.")
+    model_count = args.held_out_model_triplets
+    if model_count is None:
+        model_count = _DEFAULT_HELD_OUT_MODEL_TRIPLETS if "unseen-model" in requested else 0
+    if model_count < 0 or (model_count == 0 and "unseen-model" in requested):
+        parser.error("--held-out-model-triplets must be positive when requesting unseen-model "
+                     "and cannot be negative.")
     for root in roots.values():
         if not root.is_dir():
             parser.error(f"Corpus root is not a directory: {root}")
@@ -97,10 +119,36 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
         selected = _select_documents(documents, args.target_triplets, args.seed)
         if not selected:
             parser.error("No assessable Documents fit the candidate triplet limit.")
+        if args.held_out_discipline is not None and not any(
+            doc.metadata["discipline"] == args.held_out_discipline for doc in selected
+        ):
+            parser.error(f"No selected Documents have discipline {args.held_out_discipline!r}. "
+                         "The built-in readers lack discipline labels.")
+        held_out_corpus = None
+        if args.held_out_corpus is not None:
+            held_out_corpus = next(
+                (doc.metadata["corpus"] for doc in selected
+                 if doc.metadata["corpus"].casefold() == args.held_out_corpus), None,
+            )
+            if held_out_corpus is None:
+                parser.error("No Documents from --held-out-corpus fit the candidate triplet limit.")
+        holdouts = {
+            name: value for name, value in {
+                "held_out_corpus": held_out_corpus,
+                "held_out_discipline": args.held_out_discipline,
+                "held_out_model_triplets": model_count,
+            }.items() if value
+        }
+        if holdouts and not hasattr(DatasetConfig, "held_out_model_triplets"):
+            parser.error("Holdout builds require the grouped-split dataset builder from ticket 05.")
         args.output_dir.mkdir(parents=True, exist_ok=True)
+        config = DatasetConfig(args.output_dir, **holdouts)
+        dataset = build_dataset(
+            (selected,), generator, config,
+            required_eval_sets=tuple(dict.fromkeys(("train", "test", *requested))),
+        )
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    dataset = build_dataset((selected,), generator, DatasetConfig(args.output_dir))
 
     confounds = train_confounds(dataset)
     tfidf = train_tfidf(dataset)
@@ -110,7 +158,7 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
         name for name in ("train", "validation", *getattr(dataset, "test_slices", {}))
         if dataset.paragraphs_for(name)
     ]
-    eval_sets = tuple(dict.fromkeys([*sets, gate.evaluation_set, *(args.eval_set or ())]))
+    eval_sets = tuple(dict.fromkeys([*sets, gate.evaluation_set, *requested]))
     report = evaluate(
         tfidf, dataset, eval_sets, settings, confounds=confounds, gate=gate,
     )

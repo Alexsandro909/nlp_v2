@@ -166,9 +166,10 @@ def _generate(
 
 
 def build_dataset(
-    corpora: Iterable[Iterable[KnownHumanDocument]], generator: Generator, config: DatasetConfig
+    corpora: Iterable[Iterable[KnownHumanDocument]], generator: Generator, config: DatasetConfig,
+    *, required_eval_sets: Sequence[str] = (),
 ) -> FrozenDataset:
-    """Build or reuse the frozen dataset at config.output_dir."""
+    """Build or reuse a dataset, checking required candidates before generation."""
     documents = [doc for corpus in corpora for doc in corpus]
     essay_ids = {(doc.metadata["corpus"], doc.metadata["essay_id"]) for doc in documents}
     if len(essay_ids) != len(documents):
@@ -187,11 +188,18 @@ def build_dataset(
     input_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
     path = config.output_dir / "dataset.json"
     if path.exists():
-        return _load_matching(config.output_dir, input_hash)
+        dataset = _load_matching(config.output_dir, input_hash)
+        _require_eval_sets(required_eval_sets, {name for name in required_eval_sets if dataset.paragraphs_for(name)})
+        return dataset
 
     if config.incomplete_triplet_rule != "exclude" or not 0 <= config.length_tolerance <= 1 or not 0 <= config.overlap_threshold <= 1 or config.overlap_ngram_size < 1:
         raise ValueError("Invalid rejection configuration.")
     paragraphs, requests = _paragraphs_and_requests(documents, config)
+    essay_splits = split_essays(documents)
+    _require_eval_sets(required_eval_sets, {
+        essay_splits[row["metadata"]["corpus"], row["metadata"]["essay_id"]]
+        for row in paragraphs if not row["not_assessed"]
+    })
     prepare_requests = getattr(generator, "prepare_requests", None)
     if callable(prepare_requests):
         requests = list(prepare_requests(requests))
@@ -233,7 +241,6 @@ def build_dataset(
             counterpart["source"] = request.source
             rows.append(counterpart)
 
-    essay_splits = split_essays(documents)
     dataset = FrozenDataset(
         input_hash=input_hash,
         config=settings,
@@ -249,6 +256,7 @@ def build_dataset(
             for row in rows
         },
     )
+    _require_eval_sets(required_eval_sets, {name for name in required_eval_sets if dataset.paragraphs_for(name)})
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
         temporary = Path(file.name)
@@ -263,6 +271,12 @@ def build_dataset(
             file.close()
             temporary.unlink()
     return dataset
+
+
+def _require_eval_sets(required: Sequence[str], available: set[str]) -> None:
+    for name in required:
+        if name not in available:
+            raise ValueError(f"Requested evaluation set {name!r} has no assessable Paragraphs.")
 
 
 def _load_matching(output_dir: Path, input_hash: str) -> FrozenDataset:

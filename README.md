@@ -183,6 +183,13 @@ and by available named slice. Repeat --eval-set NAME to require a specific slice
 gate uses the held-out test set. A completed report exits successfully
 regardless of the measured result. Read the JSON passed field for the decision.
 
+With grouped splits, use --eval-set unseen-corpus --held-out-corpus NAME to
+reserve a selected corpus, or --eval-set unseen-model to reserve up to 33 test
+triplets for the held-out model pair. Use --held-out-model-triplets N to change
+that count. Unseen-discipline requires labelled input, which the built-in
+readers lack. Required evaluation sets must have candidate Paragraphs before
+generation. Rejection can still remove all triplets from a slice.
+
 The macro-F1 ceiling of 0.45, TF-IDF margin floor of 0.15, and writer-rate
 ratio ceiling of 2 are inclusive. The feature audit inspects the 20
 largest absolute TF-IDF coefficients per Source. Any recognized

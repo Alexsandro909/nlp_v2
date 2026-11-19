@@ -49,7 +49,7 @@ class DatasetConfig:
     length_tolerance: float = 0.3
     overlap_ngram_size: int = 3
     overlap_threshold: float = 0.8
-    meta_text_patterns: tuple[str, ...] = (r"(?i)\bhere(?:'s| is) (?:the |a )?(?:next )?paragraph\s*:",)
+    meta_text_patterns: tuple[str, ...] = (r"(?i)\bhere(?:'s| is) (?:(?:the|a|your) )?(?:next )?(?:paragraph|continuation)\s*:",)
     incomplete_triplet_rule: str = "exclude"
 
 
@@ -63,6 +63,7 @@ class FrozenDataset:
     config: dict
     rejection_counts: dict[str, int]
     incomplete_triplet_count: int
+    incomplete_triplet_ids: tuple[str, ...]
 
     def paragraphs_for(self, split: Split) -> tuple[ParagraphRow, ...]:
         return tuple(
@@ -82,6 +83,7 @@ class FrozenDataset:
             config=payload["config"],
             rejection_counts=payload["rejection_counts"],
             incomplete_triplet_count=payload["incomplete_triplet_count"],
+            incomplete_triplet_ids=tuple(payload["incomplete_triplet_ids"]),
         )
 
 
@@ -216,6 +218,7 @@ def build_dataset(
         config=settings,
         rejection_counts={reason: sum(e["reason"] == reason for e in manifest) for reason in ("meta_text", "length", "overlap")},
         incomplete_triplet_count=sum(len(counterparts.get(t, [])) != len(AI_SOURCES) for t in human),
+        incomplete_triplet_ids=tuple(t for t in human if len(counterparts.get(t, [])) != len(AI_SOURCES)),
         paragraphs=tuple(rows),
         generation_manifest=tuple(manifest),
         rejection_audit=tuple(entry for entry in manifest if not entry["accepted"]),

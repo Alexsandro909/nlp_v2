@@ -5,7 +5,6 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,9 +13,9 @@ from typing import Any, NamedTuple, cast
 from . import batch_providers as providers
 from .generation import AISource, GeneratedText, GenerationFailure, GenerationRequest
 from .generation_config import GenerationConfig
+from .generation_ledger import InvalidLedger, NANODOLLARS, SPEND_CAP, connect
 
-NANODOLLARS = 1_000_000_000
-SPEND_CAP = 20 * NANODOLLARS
+MISSING_RESULT = "provider returned no result"
 type Outcome = GeneratedText | GenerationFailure
 
 
@@ -58,18 +57,29 @@ class BatchGenerator:
         config: GenerationConfig | None = None,
         *,
         ledger_path: Path | None = None,
+        init_ledger: bool = False,
         clients: Mapping[AISource, Any] | None = None,
         poll_seconds: float = 30,
     ):
         self.config = config or GenerationConfig()
         configured_path = os.environ.get("GENERATION_LEDGER_PATH")
-        self.ledger_path = ledger_path or (Path(configured_path) if configured_path else _default_ledger())
+        if ledger_path is None and not configured_path:
+            raise ValueError("Pass ledger_path or set GENERATION_LEDGER_PATH.")
+        self.ledger_path = (ledger_path or Path(configured_path or "")).resolve()
+        with connect(self.ledger_path, initialize=init_ledger):
+            pass
         self.clients = {} if clients is None else dict(clients)
         self.use_default_clients = clients is None
         self.poll_seconds = poll_seconds
 
     def assign(self, request: GenerationRequest, *, held_out: bool = False) -> GenerationRequest:
         return self.config.assign(request, held_out=held_out)
+
+    def prepare_requests(self, requests: Sequence[GenerationRequest]) -> Sequence[GenerationRequest]:
+        return [self.assign(request) for request in requests]
+
+    def fingerprint(self) -> dict[str, Any]:
+        return self.config.snapshot()
 
     def _prepare(self, request: GenerationRequest) -> Prepared:
         model = self.config.models[request.model]
@@ -107,30 +117,6 @@ class BatchGenerator:
         reserve = input_bound * input_rate + output_bound * model.output_rate
         return Prepared(request, line, (model.input_rate, model.output_rate, model.cached_rate), reserve)
 
-    def _connect(self) -> sqlite3.Connection:
-        self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(self.ledger_path, timeout=30)
-        db.row_factory = sqlite3.Row
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS jobs (
-                id TEXT PRIMARY KEY, source TEXT NOT NULL, remote_id TEXT, state TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS attempts (
-                job TEXT NOT NULL, request_id TEXT NOT NULL, settings TEXT NOT NULL,
-                charge INTEGER NOT NULL, outcome TEXT, retryable INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (job, request_id)
-            );
-            CREATE INDEX IF NOT EXISTS attempts_by_request ON attempts (request_id);
-            CREATE VIEW IF NOT EXISTS generation_manifest AS
-                SELECT attempts.request_id, jobs.source,
-                       json_extract(settings, '$[0]') AS request,
-                       json_extract(settings, '$[1]') AS provider_payload,
-                       jobs.remote_id AS provider_batch_id, jobs.state,
-                       outcome, charge / 1000000000.0 AS charged_or_reserved_usd
-                FROM attempts JOIN jobs ON jobs.id = attempts.job;
-        """)
-        return db
-
     def _plan(self, db: sqlite3.Connection, requests: Sequence[GenerationRequest]):
         pending: dict[tuple[AISource, str], list[Prepared]] = {}
         jobs: dict[str, None] = {}
@@ -161,7 +147,7 @@ class BatchGenerator:
         return pending, jobs, complete
 
     def estimate_cost(self, requests: Sequence[GenerationRequest]) -> float:
-        with closing(self._connect()) as db, db:
+        with connect(self.ledger_path) as db, db:
             db.execute("BEGIN")
             pending, _, _ = self._plan(db, requests)
             return sum(entry.reserve for entries in pending.values() for entry in entries) / NANODOLLARS
@@ -169,7 +155,8 @@ class BatchGenerator:
     def generate(self, requests: Sequence[GenerationRequest]) -> Mapping[str, Outcome]:
         if not requests:
             return {}
-        with closing(self._connect()) as db:
+        with connect(self.ledger_path) as db:
+            self._refresh_missing(db, requests)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 pending, jobs, complete = self._plan(db, requests)
@@ -193,17 +180,81 @@ class BatchGenerator:
                 complete.update(self._finish(db, job))
         return {request.request_id: complete[request.request_id] for request in requests}
 
+    def _refresh_missing(self, db: sqlite3.Connection, requests: Sequence[GenerationRequest]) -> None:
+        unresolved: dict[str, list[sqlite3.Row]] = {}
+        for request in requests:
+            for row in db.execute("""
+                SELECT * FROM attempts WHERE request_id = ?
+                  AND retryable = 1 AND charge > 0 AND json_extract(outcome, '$.reason') = ?
+            """, (request.request_id, MISSING_RESULT)):
+                unresolved.setdefault(row["job"], []).append(row)
+        for job_id, entries in unresolved.items():
+            job = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            source = cast(AISource, job["source"])
+            expected = _custom_ids(db.execute("SELECT * FROM attempts WHERE job = ?", (job_id,)).fetchall())
+            try:
+                batch = providers.results(source, self._client(source), job["remote_id"], expected)
+                if batch is None or not batch.rows.keys() <= expected:
+                    continue
+                settled = []
+                for entry in entries:
+                    item = StoredSettings.load(entry["settings"])
+                    row = batch.rows.get(item.line["custom_id"])
+                    result = providers.read_result(source, row, item.rates) if row is not None else (
+                        "", MISSING_RESULT, 0 if batch.missing_uncharged else None,
+                    )
+                    if result[2] is not None:
+                        settled.append((entry, result))
+            except Exception:
+                # If the provider can no longer show the historical result, keep the reservation.
+                continue
+            self._record(db, job_id, settled, date=batch.date, refresh=True)
+
     def resume_submission(self, job_id: str, provider_batch_id: str) -> None:
-        """Attach a provider batch ID after matching a lost create response."""
+        """Validate and attach or correct a provider batch ID before outcomes are recorded."""
         if not provider_batch_id.strip():
             raise ValueError("A provider batch ID is required.")
-        with closing(self._connect()) as db, db:
-            changed = db.execute("""
-                UPDATE jobs SET remote_id = ?, state = 'submitted'
-                WHERE id = ? AND state = 'submitting'
-            """, (provider_batch_id, job_id)).rowcount
-            if not changed:
-                raise ValueError("The local batch is not awaiting reconciliation.")
+        with connect(self.ledger_path) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            job, entries = self._unresolved(db, job_id)
+            source = cast(AISource, job["source"])
+            duplicate = db.execute("SELECT 1 FROM jobs WHERE source = ? AND remote_id = ? AND id <> ?",
+                                   (source, provider_batch_id, job_id)).fetchone()
+            if duplicate:
+                raise ValueError("Provider batch is already attached to another reservation.")
+            providers.validate_submission(
+                source, self._client(source), provider_batch_id, job_id, _custom_ids(entries),
+                _started_at(db, job_id),
+            )
+            db.execute("UPDATE jobs SET remote_id = ?, state = 'submitted' WHERE id = ?",
+                       (provider_batch_id, job_id))
+
+    def abandon_submission(self, job_id: str) -> None:
+        """Release an unresolved submission only after checking the provider for it."""
+        with connect(self.ledger_path) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            job, entries = self._unresolved(db, job_id)
+            source = cast(AISource, job["source"])
+            matched = providers.find_submission(
+                source, self._client(source), job_id, _custom_ids(entries),
+                _started_at(db, job_id),
+            )
+            if matched:
+                raise ValueError(f"Remote batch {matched} may match. Use resume_submission to validate it.")
+            self._record(db, job_id, [(entry, ("", "submission abandoned", 0)) for entry in entries])
+
+    @staticmethod
+    def _unresolved(db: sqlite3.Connection, job_id: str) -> tuple[sqlite3.Row, list[sqlite3.Row]]:
+        job = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if job is None or job["state"] not in ("submitting", "submitted"):
+            raise ValueError("The local batch has no unread submission to reconcile.")
+        entries = db.execute("SELECT * FROM attempts WHERE job = ?", (job_id,)).fetchall()
+        return job, entries
+
+    def _client(self, source: AISource) -> Any:
+        if source not in self.clients and self.use_default_clients:
+            self.clients[source] = providers.default_client(source)
+        return self.clients[source]
 
     def _finish(self, db: sqlite3.Connection, job_id: str) -> dict[str, Outcome]:
         job = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -219,54 +270,78 @@ class BatchGenerator:
     def _collect(self, db: sqlite3.Connection, job: sqlite3.Row) -> None:
         job_id = job["id"]
         source = cast(AISource, job["source"])
-        if source not in self.clients and self.use_default_clients:
-            self.clients[source] = providers.default_client(source)
-        client = self.clients[source]
+        client = self._client(source)
         entries = db.execute("SELECT * FROM attempts WHERE job = ?", (job_id,)).fetchall()
         settings = [StoredSettings.load(entry["settings"]) for entry in entries]
         remote_id = job["remote_id"]
         if job["state"] == "reserved":
-            with db:
-                claimed = db.execute("""
-                    UPDATE jobs SET state = 'submitting' WHERE id = ? AND state = 'reserved'
-                """, (job_id,)).rowcount
-            if not claimed:
+            remote_id = self._submit(db, job_id, source, client, entries, settings)
+            if remote_id is None:
                 self._finish(db, job_id)
                 return
-            try:
-                remote_id = providers.submit(source, client, [item.line for item in settings], job_id)
-            except providers.SubmissionRejected as exc:
-                self._record(db, job_id, [(entry, ("", str(exc), 0)) for entry in entries])
-                return
-            except Exception:
-                raise SubmissionUncertain(job_id) from None
-            with db:
-                db.execute("UPDATE jobs SET remote_id = ?, state = 'submitted' WHERE id = ?",
-                           (remote_id, job_id))
-            print(f"{source} batch submitted ({len(entries)} requests).", flush=True)
 
+        expected = {item.line["custom_id"] for item in settings}
         try:
-            batch = providers.results(source, client, remote_id)
+            batch = providers.results(source, client, remote_id, expected)
             while batch is None:
                 time.sleep(self.poll_seconds)
-                batch = providers.results(source, client, remote_id)
+                batch = providers.results(source, client, remote_id, expected)
+            if not batch.rows.keys() <= expected:
+                raise ValueError("Batch results contain unexpected request IDs.")
             outcomes = []
             for entry, item in zip(entries, settings, strict=True):
                 row = batch.rows.get(item.line["custom_id"])
                 if row is None:
-                    cost = 0 if batch.validation_failed else None
-                    result = "", "provider returned no result", cost
+                    cost = 0 if batch.missing_uncharged else None
+                    result = "", MISSING_RESULT, cost
                 else:
                     result = providers.read_result(source, row, item.rates)
                 outcomes.append((entry, result))
         except Exception:
             raise RuntimeError(f"Could not read results for batch {job_id}. Rerun to resume.") from None
-        self._record(db, job_id, outcomes, date=batch.date)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if current["state"] == "finished":
+                return
+            if current["remote_id"] != remote_id:
+                raise RuntimeError("Provider batch attachment changed. Rerun to resume.")
+            self._record(db, job_id, outcomes, date=batch.date)
+
+    def _submit(
+        self, db: sqlite3.Connection, job_id: str, source: AISource, client: Any,
+        entries: Sequence[sqlite3.Row], settings: Sequence[StoredSettings],
+    ) -> str | None:
+        with db:
+            claimed = db.execute("""
+                UPDATE jobs SET state = 'submitting' WHERE id = ? AND state = 'reserved'
+            """, (job_id,)).rowcount
+            if not claimed:
+                return None
+            db.execute("INSERT INTO submission_starts VALUES (?, ?)", (job_id, int(time.time())))
+        # The durable marker survives a crash. Hold the write lock across create so
+        # recovery cannot release the reservation while that create is in flight.
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if current["state"] != "submitting":
+                return None
+            try:
+                remote_id = providers.submit(source, client, [item.line for item in settings], job_id)
+            except providers.SubmissionRejected as exc:
+                self._record(db, job_id, [(entry, ("", str(exc), 0)) for entry in entries])
+                return None
+            except Exception:
+                raise SubmissionUncertain(job_id) from None
+            db.execute("UPDATE jobs SET remote_id = ?, state = 'submitted' WHERE id = ?",
+                       (remote_id, job_id))
+        print(f"{source} batch submitted ({len(entries)} requests).", flush=True)
+        return remote_id
 
     @staticmethod
     def _record(
         db: sqlite3.Connection, job_id: str, outcomes: Sequence[tuple[sqlite3.Row, providers.Result]],
-        *, date: str | None = None,
+        *, date: str | None = None, refresh: bool = False,
     ) -> None:
         date = date or datetime.now(timezone.utc).isoformat()
         with db:
@@ -278,29 +353,32 @@ class BatchGenerator:
                     record["raw_text"] = text
                 db.execute("""
                     UPDATE attempts SET charge = ?, outcome = ?, retryable = ?
-                    WHERE job = ? AND request_id = ? AND outcome IS NULL
+                    WHERE job = ? AND request_id = ? AND (
+                        outcome IS NULL OR (
+                            ? AND retryable = 1 AND charge > 0
+                            AND json_extract(outcome, '$.reason') = ?
+                        )
+                    )
                 """, (entry["charge"] if cost is None else cost, json.dumps(record),
-                      bool(reason and cost == 0), job_id, entry["request_id"]))
-            db.execute("UPDATE jobs SET state = 'finished' WHERE id = ?", (job_id,))
+                      bool(reason and (cost == 0 or reason == MISSING_RESULT)), job_id, entry["request_id"],
+                      refresh, MISSING_RESULT))
+            if not refresh:
+                db.execute("UPDATE jobs SET state = 'finished' WHERE id = ?", (job_id,))
+
+
+def _custom_ids(entries: Sequence[sqlite3.Row]) -> set[str]:
+    return {StoredSettings.load(entry["settings"]).line["custom_id"] for entry in entries}
+
+
+def _started_at(db: sqlite3.Connection, job_id: str) -> int | None:
+    row = db.execute("SELECT started_at FROM submission_starts WHERE job = ?", (job_id,)).fetchone()
+    return row["started_at"] if row else None
 
 
 def _outcome(stored: str) -> Outcome:
     fields = json.loads(stored)
     fields.pop("raw_text", None)
     return GeneratedText(**fields) if "text" in fields else GenerationFailure(**fields)
-
-
-def _default_ledger() -> Path:
-    root = Path(__file__).resolve().parents[1]
-    git_marker = root / ".git"
-    if git_marker.is_file():
-        git_dir = root / git_marker.read_text(encoding="utf-8").strip().removeprefix("gitdir: ")
-        common_marker = git_dir / "commondir"
-        if common_marker.is_file():
-            common_dir = (git_dir / common_marker.read_text(encoding="utf-8").strip()).resolve()
-            if common_dir.name == ".git":
-                root = common_dir.parent
-    return root / "artifacts" / "generation.sqlite3"
 
 
 def _batch_chunks(entries: Sequence[Prepared]) -> Iterator[list[Prepared]]:
@@ -316,3 +394,29 @@ def _batch_chunks(entries: Sequence[Prepared]) -> Iterator[list[Prepared]]:
         size += line_size
     if chunk:
         yield chunk
+
+
+def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Initialize or reconcile the generation spend ledger.")
+    parser.add_argument("--ledger", type=Path, help="Shared ledger path (or set GENERATION_LEDGER_PATH).")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--init-ledger", action="store_true")
+    action.add_argument("--abandon-submission", metavar="LOCAL_JOB_ID")
+    action.add_argument("--resume-submission", nargs=2, metavar=("LOCAL_JOB_ID", "PROVIDER_BATCH_ID"))
+    args = parser.parse_args()
+    try:
+        generator = BatchGenerator(ledger_path=args.ledger, init_ledger=args.init_ledger)
+        if args.abandon_submission:
+            generator.abandon_submission(args.abandon_submission)
+        elif args.resume_submission:
+            generator.resume_submission(*args.resume_submission)
+    except (InvalidLedger, ValueError) as exc:
+        parser.exit(1, f"{exc}\n")
+    except Exception:
+        parser.exit(1, "Ledger operation failed. Retry after checking provider access and ledger availability.\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -49,11 +49,19 @@ refused during dataset building.
 
 ## Batch generation
 
-Pass `BatchGenerator(GenerationConfig(seed=42))` to `build_dataset` to use the
-Anthropic and OpenAI Batch APIs. Set `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` in
-the process environment. For standalone generation, call `generator.assign(request)`
-before `estimate_cost` or `generate`. Use `assign(request, held_out=True)` for
-evaluation-only model assignments.
+Pass `BatchGenerator(GenerationConfig(seed=42), ledger_path=shared_path)` to
+`build_dataset` to use the Anthropic and OpenAI Batch APIs. The constructor
+also accepts an explicit `GENERATION_LEDGER_PATH` environment setting. Set
+`ANTHROPIC_API_KEY` and `OPENAI_API_KEY` in the process environment.
+
+A Generator may implement `prepare_requests(requests)` to supply the effective
+request settings before a dataset build. It must preserve the request IDs and
+Writing contexts. A Generator may implement `fingerprint()` to return a
+JSON-serializable settings snapshot. The builder stores this snapshot in
+`dataset.json` as `generation_config` and includes it in the freeze hash.
+The generation manifest records the actual `cost_usd` for each entry.
+Standalone callers can call `generator.assign(request)` before `estimate_cost`
+or `generate`. Use `assign(request, held_out=True)` for evaluation-only models.
 
 Model, Prompt style, L2 persona and temperature assignments are reproducible
 per request ID and seed. The L2 persona samples a representative first
@@ -82,25 +90,38 @@ fallback model for those chats. The adjacent-model choice therefore follows
 the [OpenAI pricing table](https://developers.openai.com/api/docs/pricing) and
 the [ChatGPT model and limits guide](https://help.openai.com/en/articles/20001354-gpt-6-and-other-models-in-chatgpt).
 
-Set `GENERATION_LEDGER_PATH` to the same absolute SQLite path in every
-independent clone that shares the US$20 cap. The default is
-`artifacts/generation.sqlite3` at the checkout root. Linked Git worktrees
-default to the main checkout's ledger. Set the pilot to the main checkout's
-ledger to carry over verification spend. The ledger's `generation_manifest`
-view exposes each attempt with its effective provider payload, date from the
-provider batch, raw output when available, and charge or reservation. It
+**The human pilot must use
+`D:/Coding/Development-Phase/nlp_v2/artifacts/generation.sqlite3`.**
+Use the same path from every checkout to carry over verification spend and
+enforce one US$20 cap. Normal runs require an existing, initialized ledger.
+For a genuinely new ledger, initialize once with
+`uv run python -m paragraph_provenance.batch_generation --ledger PATH --init-ledger`.
+The same command registers a recognized pre-sentinel ledger and preserves
+its history. Use the established pilot ledger if a path is wrong or a file
+is missing. The ledger's `generation_manifest` view exposes each attempt with
+its payload, date, raw output when available, and charge or reservation. It
 contains Writing contexts and belongs in private artifacts.
 
 Before submitting, the Generator prints and reserves a conservative estimate
 for all new requests against the combined cap. It replaces each reservation
 with the usage charge when available. It reuses completed outcomes and resumes
 polling submitted jobs. If creation had an ambiguous result, the reservation
-stays in place and the run requires reconciliation with the provider before
-resubmission. After confirming the matching remote job, call
-`generator.resume_submission(local_job_id, provider_batch_id)` and rerun
-with the same requests. A provider failure known to have cost zero can be
-retried. A charged failure is recorded and reused. Keep the request settings
-stable when resuming a request ID.
+stays in place during recovery. With the same provider workspace and ledger,
+use one of the following commands and then rerun the same requests.
+
+```sh
+uv run python -m paragraph_provenance.batch_generation --ledger PATH --resume-submission LOCAL_JOB_ID PROVIDER_BATCH_ID
+uv run python -m paragraph_provenance.batch_generation --ledger PATH --abandon-submission LOCAL_JOB_ID
+```
+
+Resume validates the provider's request count and IDs and can correct an
+unread attachment. Claude exposes request IDs once the remote batch ends.
+Abandon releases the reservation after the provider lookup rules out a
+matching batch. If a possible Claude match is still processing, wait for it
+to end. Missing rows from a terminal batch are retryable. The ledger keeps
+the old reservation while its charge is unknown and rechecks it on retry.
+Known zero-cost failures can be retried. A charged failure with a recorded
+outcome is reused. Keep request settings stable when resuming a request ID.
 
 With the API keys and shared ledger configured, run the synthetic live check
 with `uv run python -m scripts.verify_batch_generation`. It runs provider

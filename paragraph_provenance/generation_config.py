@@ -1,5 +1,6 @@
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 import random
+from typing import Any
 
 from .generation import AISource, GenerationRequest, PromptStyle
 
@@ -18,6 +19,7 @@ class Model:
 
 
 # Provider documentation and pricing checked 2026-11-19.
+CHECKED_DATE = "2026-11-19"
 CHATGPT_DEFAULTS = "https://help.openai.com/en/articles/20001354-gpt-6-and-other-models-in-chatgpt"
 OPENAI_PRICING = "https://developers.openai.com/api/docs/pricing"
 MODELS = {
@@ -74,6 +76,14 @@ class GenerationConfig:
     claude_held_out: str = "claude-opus-5-5"
     chatgpt_held_out: str = "gpt-6-sol"
     models: dict[str, Model] = field(default_factory=lambda: MODELS.copy())
+
+    def snapshot(self) -> dict[str, Any]:
+        snapshot = asdict(self)
+        snapshot["claude_pool"] = list(self.claude_pool)
+        snapshot["chatgpt_pool"] = list(self.chatgpt_pool)
+        snapshot["documentation_checked_date"] = CHECKED_DATE
+        snapshot["documentation"] = {"chatgpt_defaults": CHATGPT_DEFAULTS, "openai_pricing": OPENAI_PRICING}
+        return snapshot
 
     def assign(self, request: GenerationRequest, *, held_out: bool = False) -> GenerationRequest:
         rng = random.Random(f"{self.seed}:{request.request_id}")

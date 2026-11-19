@@ -13,11 +13,14 @@ _HTML_ATTRIBUTE = (
     r"|checked|disabled|hidden|multiple|open|readonly|required|selected)"
 )
 _HTML_TAG = rf"</?[a-z][a-z0-9:-]*(?:[ \t]+{_HTML_ATTRIBUTE})*[ \t]*/?>"
+_ICLE_ID = r"\bicle-[a-z]{2}-[a-z]{3}-\d{4}(?:\.\d+)?\b"
 
 # Retain residual artifact tokens during vectorization so the audit can see them.
 _ARTIFACT = (
     r"(?<!\w)_{1,3}[^_\s](?:[^_\n]*?[^_\s])?_{1,3}(?!\w)"
-    r"|\b(?:generic(?:_\w+)?|anon(?:_\w+)?|student_\w+|[a-z]+(?:_[a-z0-9]+)*_name)\b"
+    r"|\b(?:generic_\w+|anon_\w+|student_\w+|[a-z]+(?:_[a-z0-9]+)*_name)\b"
+    r"|\[(?:generic|anon)[ \t]+(?:name|person|place)\]"
+    rf"|<{_ICLE_ID}>|{_ICLE_ID}"
     r"|@[a-z]+\d*|\[(?:\*\*[^\]\n]+\*\*|(?:anon|name|place)[^\]\n]*)\]"
     rf"|<!--[\s\S]*?-->|<!--|-->|{_HTML_TAG}|<[?*]>"
     r"|&(?:[a-z]+|#\d+|#x[\da-f]+);"

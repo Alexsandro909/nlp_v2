@@ -53,9 +53,13 @@ class EvaluationTests(unittest.TestCase):
             ("<!-- a comment -->", "<!-- a comment -->"), ("<!--", "<!--"),
             ("-->", "-->"), ("[paper][source]", "[paper][source]"),
             ("[paper](https://example.org)", "[paper](https://example.org)"),
-            ("generic", "generic"), ("anon", "anon"), ("proper_name", "proper_name"),
+            ("This is a generic example.", None), ("Anon wrote this.", None),
+            ("a generic name", None), ("[generic name]", "[generic name]"),
+            ("proper_name", "proper_name"),
             ("teacher_name", "teacher_name"), ('<a href="/paper">', '<a href="/paper">'),
             ("<*>", "<*>"), ("For x<y and y>z", None),
+            ("<ICLE-FR-UCL-0001.2>", "<icle-fr-ucl-0001.2>"),
+            ("ref ICLE-FR-UCL-0001", "icle-fr-ucl-0001"),
         )
         for text, artifact in cases:
             with self.subTest(text=text):

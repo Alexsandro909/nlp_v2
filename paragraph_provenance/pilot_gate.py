@@ -21,6 +21,7 @@ from .icnale import read_icnale
 from .pelic import read_pelic
 from .persuade import read_persuade
 from .pilot_rules import PilotGateConfig
+from .splits import EVAL_SLICES, SPLITS, EvalSet
 from .text import prepare_blocks
 from .tfidf import train_tfidf
 
@@ -28,8 +29,6 @@ from .tfidf import train_tfidf
 _READERS = {
     "pelic": read_pelic, "ellipse": read_ellipse, "persuade": read_persuade, "icnale": read_icnale,
 }
-_EVAL_SETS = ("train", "validation", "test", "eval-only", "unseen-corpus",
-              "unseen-discipline", "unseen-model")
 _DEFAULT_HELD_OUT_MODEL_TRIPLETS = 33
 
 
@@ -71,7 +70,7 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/pilot"))
     parser.add_argument("--target-triplets", type=int, default=300, help="Cap on candidates before rejection.")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--eval-set", choices=_EVAL_SETS, action="append",
+    parser.add_argument("--eval-set", choices=(*SPLITS, *EVAL_SLICES), action="append",
                         help="Also report metrics for this named split or slice.")
     parser.add_argument("--held-out-corpus", choices=tuple(_READERS),
                         help="Reserve this selected corpus for the unseen-corpus slice.")
@@ -84,7 +83,7 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
     if args.target_triplets < 1:
         parser.error("--target-triplets must be positive")
     roots = {name: args.corpora_root / name for name in dict.fromkeys(args.corpus or _READERS)}
-    requested = tuple(dict.fromkeys(args.eval_set or ()))
+    requested: tuple[EvalSet, ...] = tuple(dict.fromkeys(args.eval_set or ()))
     if args.held_out_corpus is None and "unseen-corpus" in requested:
         parser.error("--eval-set unseen-corpus requires --held-out-corpus.")
     if args.held_out_corpus is not None and args.held_out_corpus not in roots:
@@ -132,17 +131,11 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
             )
             if held_out_corpus is None:
                 parser.error("No Documents from --held-out-corpus fit the candidate triplet limit.")
-        holdouts = {
-            name: value for name, value in {
-                "held_out_corpus": held_out_corpus,
-                "held_out_discipline": args.held_out_discipline,
-                "held_out_model_triplets": model_count,
-            }.items() if value
-        }
-        if holdouts and not hasattr(DatasetConfig, "held_out_model_triplets"):
-            parser.error("Holdout builds require the grouped-split dataset builder from ticket 05.")
         args.output_dir.mkdir(parents=True, exist_ok=True)
-        config = DatasetConfig(args.output_dir, **holdouts)
+        config = DatasetConfig(
+            args.output_dir, held_out_corpus=held_out_corpus,
+            held_out_discipline=args.held_out_discipline, held_out_model_triplets=model_count,
+        )
         dataset = build_dataset(
             (selected,), generator, config,
             required_eval_sets=tuple(dict.fromkeys(("train", "test", *requested))),
@@ -154,8 +147,8 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
     tfidf = train_tfidf(dataset)
     gate = PilotGateConfig()
     settings = DecisionSettings()
-    sets = [
-        name for name in ("train", "validation", *getattr(dataset, "test_slices", {}))
+    sets: list[EvalSet] = [
+        name for name in (*SPLITS, *dataset.test_slices)
         if dataset.paragraphs_for(name)
     ]
     eval_sets = tuple(dict.fromkeys([*sets, gate.evaluation_set, *requested]))

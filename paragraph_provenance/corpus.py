@@ -4,7 +4,8 @@ from datetime import date, datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Literal, TypedDict
-from unicodedata import normalize
+
+from .text import normalize, segment
 
 
 RAW_CORPORA = Path(__file__).resolve().parents[1] / "corpora" / "raw"
@@ -41,9 +42,12 @@ class KnownHumanDocument:
 
 
 def document_content_hash(text: str) -> str:
-    """Hash UTF-8 NFC text with whitespace collapsed, independently of segmentation."""
-    canonical = " ".join(normalize("NFC", text).split())
-    return sha256(canonical.encode("utf-8")).hexdigest()
+    """Hash the normalized prose that can enter training, ignoring paragraph breaks."""
+    canonical = " ".join(
+        prose for block in segment(text)
+        if not block.not_assessed and (prose := normalize(block.text))
+    )
+    return sha256(canonical.encode("utf-8")).hexdigest() if canonical else ""
 
 
 def row_collection_date(row: Mapping[str, str | None], document_id: str) -> str | None:

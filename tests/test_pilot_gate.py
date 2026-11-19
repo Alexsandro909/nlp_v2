@@ -46,7 +46,8 @@ class PilotCommandTests(unittest.TestCase):
             with redirect_stdout(stdout):
                 status = main(
                     ["--corpora-root", str(root / "corpora"), "--corpus", "pelic",
-                     "--output-dir", str(output), "--target-triplets", "3"], generator=generator,
+                     "--output-dir", str(output), "--target-triplets", "3",
+                     "--eval-set", "unseen-model"], generator=generator,
                 )
             self.assertEqual(status, 0)
             report_json = (output / "gate-report.json").read_text(encoding="utf-8")
@@ -60,6 +61,15 @@ class PilotCommandTests(unittest.TestCase):
             self.assertEqual(set(report["evaluation"]["pilot_gate"]), {"i", "ii", "iii", "iv"})
             self.assertEqual(report["evaluation"]["pilot_gate"]["iv"]["measured"]["status"], "missing-cohort")
             dataset = FrozenDataset.load(output)
+            self.assertIn("unseen-model", report["evaluation"]["margin_over_best_confound"])
+            held_out_rows = dataset.paragraphs_for("unseen-model")
+            self.assertEqual(len(held_out_rows), 3)
+            held_out_context = held_out_rows[0]["triplet_id"]
+            self.assertEqual(
+                {entry["model"] for entry in dataset.generation_manifest
+                 if entry["writing_context_id"] == held_out_context},
+                {"scripted-claude-held-out", "scripted-chatgpt-held-out"},
+            )
             with (output / "models.pkl").open("rb") as file:
                 scorers = pickle.load(file)["scorers"]
             for name in test_metrics:

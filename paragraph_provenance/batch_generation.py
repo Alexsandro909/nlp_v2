@@ -77,10 +77,41 @@ class BatchGenerator:
         return self.config.assign(request, held_out=held_out)
 
     def prepare_requests(self, requests: Sequence[GenerationRequest]) -> Sequence[GenerationRequest]:
-        return [self.assign(request) for request in requests]
+        return [request if request.base_request_id != request.request_id else self.assign(request)
+                for request in requests]
 
     def fingerprint(self) -> dict[str, Any]:
         return self.config.snapshot()
+
+    @property
+    def held_out_models(self) -> tuple[str, str]:
+        return self.config.claude_held_out, self.config.chatgpt_held_out
+
+    def request_fingerprint(self, request: GenerationRequest) -> providers.Payload:
+        return {key: value for key, value in self._prepare(request).line.items() if key != "custom_id"}
+
+    def _ledger_requests(
+        self, db: sqlite3.Connection, requests: Sequence[GenerationRequest],
+    ) -> list[GenerationRequest]:
+        """Resume a pre-hash ledger entry when its request and payload still match."""
+        resolved = []
+        for request in requests:
+            legacy_id = request.base_request_id
+            if legacy_id != request.request_id and not db.execute(
+                "SELECT 1 FROM attempts WHERE request_id = ? LIMIT 1", (request.request_id,),
+            ).fetchone():
+                existing = db.execute(
+                    "SELECT settings FROM attempts WHERE request_id = ? ORDER BY rowid DESC LIMIT 1",
+                    (legacy_id,),
+                ).fetchone()
+                if existing:
+                    legacy = replace(request, request_id=legacy_id)
+                    stored = StoredSettings.load(existing["settings"])
+                    current = StoredSettings.load(self._prepare(legacy).settings)
+                    if stored.request == current.request and stored.line == current.line:
+                        request = legacy
+            resolved.append(request)
+        return resolved
 
     def _prepare(self, request: GenerationRequest) -> Prepared:
         model = self.config.models[request.model]
@@ -150,17 +181,18 @@ class BatchGenerator:
     def estimate_cost(self, requests: Sequence[GenerationRequest]) -> float:
         with connect(self.ledger_path) as db, db:
             db.execute("BEGIN")
-            pending, _, _ = self._plan(db, requests)
+            pending, _, _ = self._plan(db, self._ledger_requests(db, requests))
             return sum(entry.reserve for entries in pending.values() for entry in entries) / NANODOLLARS
 
     def generate(self, requests: Sequence[GenerationRequest]) -> Mapping[str, Outcome]:
         if not requests:
             return {}
         with connect(self.ledger_path) as db:
-            self._refresh_missing(db, requests)
+            self._refresh_missing(db, self._ledger_requests(db, requests))
             with db:
                 db.execute("BEGIN IMMEDIATE")
-                pending, jobs, complete = self._plan(db, requests)
+                ledger_requests = self._ledger_requests(db, requests)
+                pending, jobs, complete = self._plan(db, ledger_requests)
                 estimate = sum(entry.reserve for entries in pending.values() for entry in entries)
                 total = db.execute("SELECT COALESCE(SUM(charge), 0) FROM attempts").fetchone()[0]
                 if estimate:
@@ -179,7 +211,8 @@ class BatchGenerator:
 
             for job in jobs:
                 complete.update(self._finish(db, job))
-        return {request.request_id: complete[request.request_id] for request in requests}
+        return {request.request_id: complete[stored.request_id]
+                for request, stored in zip(requests, ledger_requests, strict=True)}
 
     def _refresh_missing(self, db: sqlite3.Connection, requests: Sequence[GenerationRequest]) -> None:
         unresolved: dict[str, list[sqlite3.Row]] = {}

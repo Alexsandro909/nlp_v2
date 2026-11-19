@@ -11,7 +11,7 @@ from .dataset import FrozenDataset, ParagraphRow
 from .generation import AI_SOURCES, SOURCES, Source
 from .pilot_rules import GateRule, PilotGateConfig, pilot_rules
 from .scoring import Scorer
-from .splits import Split
+from .splits import EvalSet
 from .tfidf_features import FeatureAuditableScorer, TfidfFeature
 
 
@@ -32,10 +32,10 @@ type Breakdown = dict[str, dict[str, FalseAccusationRate]]
 
 @dataclass(frozen=True)
 class EvaluationReport:
-    macro_f1: dict[str, float]
-    false_accusations: dict[str, Breakdown]
-    confound_macro_f1: dict[str, dict[str, float]]
-    margin_over_best_confound: dict[str, float]
+    macro_f1: dict[EvalSet, float]
+    false_accusations: dict[EvalSet, Breakdown]
+    confound_macro_f1: dict[EvalSet, dict[str, float]]
+    margin_over_best_confound: dict[EvalSet, float]
     pilot_gate: dict[str, GateRule] | None
     top_tfidf_features: tuple[TfidfFeature, ...]
 
@@ -108,7 +108,7 @@ def _macro_f1(rows: Sequence[ParagraphRow], verdicts: Sequence[Source]) -> Fract
 def evaluate(
     scorer: Scorer,
     frozen_dataset: FrozenDataset,
-    eval_sets: Sequence[Split],
+    eval_sets: Sequence[EvalSet],
     settings: DecisionSettings,
     *,
     confounds: Mapping[str, Scorer] | None = None,
@@ -122,10 +122,10 @@ def evaluate(
             raise ValueError("The pilot gate must use a requested held-out evaluation set.")
         top_features = tuple(scorer.top_features(gate.top_features_per_source))
 
-    macro_f1: dict[str, float] = {}
-    false_accusations: dict[str, Breakdown] = {}
-    confound_macro_f1: dict[str, dict[str, float]] = {}
-    margins: dict[str, float] = {}
+    macro_f1: dict[EvalSet, float] = {}
+    false_accusations: dict[EvalSet, Breakdown] = {}
+    confound_macro_f1: dict[EvalSet, dict[str, float]] = {}
+    margins: dict[EvalSet, float] = {}
     rules = None
     for split in eval_sets:
         rows = frozen_dataset.paragraphs_for(split)

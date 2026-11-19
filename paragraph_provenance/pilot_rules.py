@@ -2,12 +2,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 
+from .splits import EvalSet
 from .tfidf_features import TfidfFeature, is_artifact
 
 
 @dataclass(frozen=True)
 class PilotGateConfig:
-    evaluation_set: str = "test"
+    evaluation_set: EvalSet = "test"
     max_confound_f1: float = 0.45
     min_tfidf_margin: float = 0.15
     top_features_per_source: int = 20

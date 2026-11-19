@@ -24,8 +24,10 @@ class ScriptedGenerator:
     def generate(
         self, requests: Sequence[GenerationRequest]
     ) -> Mapping[str, GeneratedText | GenerationFailure]:
-        self.requests.update((request.request_id, request) for request in requests)
-        return {request.request_id: self.outputs[request.request_id] for request in requests}
+        by_context = {f"{request.writing_context.context_id}:{request.source}": request
+                      for request in requests}
+        self.requests.update(by_context)
+        return {request.request_id: self.outputs[key] for key, request in by_context.items()}
 
 
 class StubScorer:

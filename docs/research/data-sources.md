@@ -37,7 +37,7 @@ These matter because AI text will never contain them. If they are left in, they 
 |---|---|---|
 | ICLE | Deleted quotes are marked `<*>` or `<quote>`, deleted references `<R>`, illegible words `<?>`. Essay titles and student names are replaced by a code such as `<ICLE-FR-UCL-0001.2>` | [3] |
 | PELIC | `ANON_NAME_n` (4,036 occurrences), `ANON_URLPAGE` (822), `ANON_URLSITE` (278), `ANON_EMAIL` | [6]; counts **(measured)** |
-| ELLIPSE (and likely PERSUADE, which comes from the same source pool) | `Generic_Name` (1,363 in the train CSV), `Generic_City` (286), `Generic_School` (112), `PROPER_NAME`, `LOCATION_NAME`, `STUDENT_NAME`, `TEACHER_NAME`, `RESTAURANT_NAME` | **(measured)** on [10]. For PERSUADE, **UNVERIFIED** |
+| ELLIPSE and PERSUADE | `Generic_Name` (1,363 in the train CSV), `Generic_City` (286), `Generic_School` (112), `PROPER_NAME`, `LOCATION_NAME`, `STUDENT_NAME`, `TEACHER_NAME`, `RESTAURANT_NAME` | **(measured)** on [10]. PERSUADE non-ELL essays: `Generic_Name` (2,677), `STUDENT_NAME` (974), `TEACHER_NAME` (538), `PROPER_NAME` (271), `Generic_School` (266), `Generic_City` (135); 1,693 of 13,467 essays contain at least one **(measured 2026-11-19)**. No ELLIPSE train essay appears in PERSUADE **(measured)** |
 | ASAP (Hewlett) | Aggressive anonymization that "expunged both named entities and most other capitalized words" (`@PERSON`, `@LOCATION`…). Zeng et al. had to drop affected essays so their model would not learn "`@` ⇒ human" | [16], [26] |
 | CLC-FCE | Inline XML error annotation, for example `<NS type="TV">waken|woken</NS>`. Strip it back to the original learner text | [9] |
 | TOEFL11 | Original and ETS-tokenized versions ship side by side. Use `original` | [17] |
@@ -52,10 +52,10 @@ These matter because AI text will never contain them. If they are left in, they 
 | EFCAMDAT | Request form with academic email; admin approval; Google Drive [7] | Free | User Agreement PDF, research purposes [7]. Detailed terms **UNVERIFIED** | Medium (approval gate) |
 | CLC-FCE | Accept the licence on cambridge.org and download [8] | Free | Licence text **UNVERIFIED**. A citation is required [8] | Low |
 | ELLIPSE | GitHub CSV; test zip is password-protected (password in the README) [10] | Free | CC BY 4.0 [10] | Low |
-| PERSUADE 2.0 | Google Drive CSVs linked from GitHub [13] | Free | CC BY 4.0 [13] | Low |
+| PERSUADE 2.0 | Google Drive CSVs linked from GitHub [13]. **Downloaded 2026-11-19:** the train CSV has 15,594 essays (13,467 non-ELL, 1,330 ELL, 797 blank) and no writer-ID column **(measured)** | Free | CC BY 4.0 [13] | Low. **Chosen as the main native control (ADR-0004)** |
 | TOEFL11 | LDC catalogue LDC2014T06 [15] | Fee shown only after login [15] | LDC licence PDF [15]; terms **UNVERIFIED** | Medium (fee and LDC membership) |
-| LOCNESS | Web form agreeing to the licence; zip download [28] | Not stated [28] | Non-commercial; no third-party distribution; use limited to the licensee's group and project [28] | Low |
-| BAWE | Oxford Text Archive #2539 after registration; also via Sketch Engine [21][22] | Free to researchers who accept the conditions [21] | Research only. Texts may not be reproduced in full; quotes up to 200 running words [29] | Low |
+| LOCNESS | Web form agreeing to the licence; zip download [28]. **2026-11-19:** the form doesn't render (`[ninja_form id=43]`); access requested by email to CECL. 50 LOCNESS essays are public inside the W&I+LOCNESS (BEA 2019) release | Not stated [28] | Non-commercial; no third-party distribution; use limited to the licensee's group and project [28] | **Medium**: broken form, waiting on email. Optional since ADR-0004 |
+| BAWE | Oxford Text Archive #2539 after registration (the archive has moved to Oxford LLDS); also via Sketch Engine, search only [21][22] | Free to researchers who accept the conditions [21] | Research only. Texts may not be reproduced in full; quotes up to 200 running words [29] | **Medium**: on 2026-11-19 both archive hosts reset every connection from the developer's machine. Optional since ADR-0004 |
 | MICUSP | Per-paper download from the ELI site, which is "now read-only" [30] | Free | "Freely available for study, research and teaching" [30]. Commercial use needs permission and a licence fee (per catalogue summary, **UNVERIFIED**) | Medium (no bulk download confirmed) |
 
 ### 1d. Notes

@@ -377,9 +377,26 @@ manual_corpus() {
   done
 }
 
+# fetch_file NAME URL FILE BYTES: download a public file into $RAW/NAME/FILE,
+# untouched. Skips the download when the file is already there at full size.
+fetch_file() {
+  local name="$1" url="$2" out="$RAW/$1/$3" bytes="$4"
+  mkdir -p "$RAW/$name"
+  if [[ -f "$out" && "$(wc -c < "$out")" -eq "$bytes" ]]; then
+    note "Already downloaded: $3"; return 0
+  fi
+  say "Downloading $3 ($(( bytes / 1000000 )) MB)…"
+  if curl -fL --retry 3 -o "$out.part" "$url" && [[ "$(wc -c < "$out.part")" -eq "$bytes" ]]; then
+    mv "$out.part" "$out"; return 0
+  fi
+  rm -f "$out.part"
+  SKIPPED+=("$name: download of $3 failed; re-run the wizard")
+  return 1
+}
+
 run_wizard() {
 
-TOTAL_STAGES=13
+TOTAL_STAGES=14
 
 cd "$(git rev-parse --show-toplevel)"
 _need git; _need curl; _need sha256sum
@@ -485,7 +502,26 @@ if clone_corpus ellipse "https://github.com/scrosseye/ELLIPSE-Corpus.git"; then
 fi
 
 # ── 9 ────────────────────────────────────────────────────────────────────
-stage "Corpus: LOCNESS (form)"
+stage "Corpus: PERSUADE 2.0 (automatic)"
+say "Public on Google Drive, linked from GitHub. No action needed from you."
+say "Its non-ELL essays are the main native control (ADR-0004); LOCNESS and BAWE are optional extras."
+gd="https://drive.usercontent.google.com/download?export=download&confirm=t&id="
+if fetch_file persuade "${gd}13phHyDzIsb0MHyJr6q-B-qIa9P2tM135" persuade_corpus_2.0_train.csv 616894963 \
+   && fetch_file persuade "${gd}1K1SIJiG-2zWgMlTzxQeYOcLwOsFaVel1" persuade_corpus_2.0_test.zip 14060214; then
+  write_terms "$RAW/persuade" "# PERSUADE 2.0: licence terms
+
+- Source: https://github.com/scrosseye/persuade_corpus_2.0 (files on Google Drive, linked from the README)
+- Obtained: $TODAY, files kept exactly as downloaded
+- Licence: CC BY 4.0 (stated in the repo README); cite Crossley et al. (PERSUADE 1.0, Assessing Writing 54, 2022; PERSUADE 2.0, Zenodo record 8221504)
+- The test zip is password-protected; the password is in the repo README. It's left zipped, untouched.
+- Collection period: released for the 2021 Kaggle Feedback Prize competition, so pre-November-2022.
+- No writer-ID column: each essay is treated as one writer (unverified assumption, ADR-0004).
+- Contains anonymization tokens (Generic_Name, STUDENT_NAME, TEACHER_NAME, ...).
+- Role: native-control for ell_status = No. ell_status = Yes essays are L2; their use is decided in ticket 04."
+fi
+
+# ── 10 ───────────────────────────────────────────────────────────────────
+stage "Corpus: LOCNESS (form, optional)"
 if corpus_present "$RAW/locness" && ! confirm "LOCNESS is already in $RAW/locness. Re-do this stage?"; then
   note "Skipped: already downloaded."
 else
@@ -494,7 +530,7 @@ else
   step "Fill in the form below them and download the LOCNESS zip."
   warn "If the page shows '[ninja_form id=43]' instead of a form, the form is broken (seen 2026-11-19)."
   note "Then email cecl@uclouvain.be: name, institution, the project description, and that you accept the conditions."
-  note "Answer N to 'Check again?' below; BAWE's L1-English texts cover the native control until the reply arrives."
+  note "Answer N to 'Check again?' below; PERSUADE already covers the native control, so LOCNESS is optional."
   if manual_corpus locness "LOCNESS"; then
     LOCNESS_NOTE=""; read -e -r -p "  Anything in the licence beyond 'non-commercial, no third-party distribution'? (Enter = no): " LOCNESS_NOTE || true
     write_terms "$RAW/locness" "# LOCNESS: licence terms
@@ -508,8 +544,8 @@ else
   fi
 fi
 
-# ── 10 ───────────────────────────────────────────────────────────────────
-stage "Corpus: BAWE (Oxford Text Archive)"
+# ── 11 ───────────────────────────────────────────────────────────────────
+stage "Corpus: BAWE (Oxford Text Archive, optional)"
 if corpus_present "$RAW/bawe" && ! confirm "BAWE is already in $RAW/bawe. Re-do this stage?"; then
   note "Skipped: already downloaded."
 else
@@ -518,6 +554,7 @@ else
   step "Open resource 2539 (BAWE), read the conditions of use and accept them."
   step "Download the corpus zip."
   note "I couldn't confirm OTA's exact button names. If they differ, look for 'Download' on the 2539 record."
+  note "If the site resets the connection (seen 2026-11-19), try a phone hotspot or VPN, or answer N: BAWE is optional."
   if manual_corpus bawe "BAWE"; then
     write_terms "$RAW/bawe" "# BAWE: licence terms
 
@@ -526,11 +563,11 @@ else
 - Licence: research use only. Texts may not be reproduced in full; quotations of up to 200 running words are allowed.
 - Collection period: 2000-2007, so pre-November-2022.
 - Use: the L1-English portion (1,953 of 2,761 texts).
-- Role: train / native-control (decided in ticket 04)"
+- Role: native-control (optional extra, ADR-0004)"
   fi
 fi
 
-# ── 11 ───────────────────────────────────────────────────────────────────
+# ── 12 ───────────────────────────────────────────────────────────────────
 stage "Corpus: ICNALE Written Essays v2.6"
 if corpus_present "$RAW/icnale" && [[ -n "$(_existing ICNALE_ZIP_PASSWORD || true)" ]] \
    && ! confirm "ICNALE and its password are already saved. Re-do this stage?"; then
@@ -564,7 +601,7 @@ z.read(first, pwd=os.environ["ICNALE_PW"].encode())
   fi
 fi
 
-# ── 12 ───────────────────────────────────────────────────────────────────
+# ── 13 ───────────────────────────────────────────────────────────────────
 stage "ICNALE: may it be used for machine learning?"
 if ! already_done ICNALE_ML_USE; then
   say "docs/research/data-sources.md marks this UNVERIFIED. The Terms of Use (item 7) forbid"
@@ -594,11 +631,12 @@ EOF
   [[ "$ICNALE_ML_USE" == permitted ]] || warn "Flag this as a risk in docs/research/data-sources.md (Claude can do it)."
 fi
 
-# ── 13 ───────────────────────────────────────────────────────────────────
+# ── 14 ───────────────────────────────────────────────────────────────────
 stage "Verify: checksums and nothing committed"
 missing=()
-for c in pelic ellipse locness bawe icnale; do
+for c in pelic ellipse persuade icnale locness bawe; do
   if corpus_present "$RAW/$c"; then printf '  %s✓%s %s\n' "$GREEN" "$RESET" "$c"
+  elif [[ "$c" == locness || "$c" == bawe ]]; then printf '  %s–%s %s (optional, not downloaded)\n' "$DIM" "$RESET" "$c"
   else printf '  %s✗%s %s (not downloaded)\n' "$YELLOW" "$RESET" "$c"; missing+=("$c"); fi
 done
 if [[ -d "$RAW" ]]; then
@@ -612,7 +650,7 @@ git check-ignore -q "$ENV_FILE" || { warn "$ENV_FILE is NOT git-ignored!"; leak=
 git check-ignore -q "$RAW/CHECKSUMS.sha256" || { warn "$RAW is NOT git-ignored!"; leak=1; }
 if [[ -n "$(git ls-files -- "$ENV_FILE" corpora)" ]]; then warn "Secrets or corpus files are tracked by git!"; leak=1; fi
 (( leak )) || printf '  %s✓%s .env and corpora/ are git-ignored and untracked\n' "$GREEN" "$RESET"
-(( ${#missing[@]} )) && SKIPPED+=("corpora still missing: ${missing[*]} (re-run: finished stages are skipped)")
+(( ${#missing[@]} )) && SKIPPED+=("required corpora still missing: ${missing[*]} (re-run: finished stages are skipped)")
 pause "Press Enter for the summary."
 
 finish

@@ -50,7 +50,7 @@ What makes the confidence trustworthy is the data. Every training example is a M
 
 ### Developer: collecting Known-human text
 
-25. As the developer, I want readers for PELIC, ELLIPSE, LOCNESS, BAWE and ICNALE in their native formats, so that I can load each corpus without hand-converting it.
+25. As the developer, I want readers for PELIC, ELLIPSE, PERSUADE, ICNALE and, when obtained, LOCNESS and BAWE, in their native formats, so that I can load each corpus without hand-converting it.
 26. As the developer, I want every Human Paragraph tagged with its corpus, writer, prompt, essay, position in the essay, and L1 or country where known, so that splits and per-group evaluation are possible.
 27. As the developer, I want each corpus tagged with its role (training, native control, evaluation only), so that ICNALE can never leak into training.
 28. As the developer, I want only text collected before November 2022 accepted as Known-human text, so that the Human label can be trusted.
@@ -153,7 +153,7 @@ What makes the confidence trustworthy is the data. Every training example is a M
 ### Modules
 
 **Corpus readers**
-- One reader per corpus: PELIC, ELLIPSE, LOCNESS, BAWE (L1 portion), ICNALE.
+- One reader per corpus: PELIC, ELLIPSE, PERSUADE 2.0, ICNALE. PERSUADE's non-ELL essays are the main native control (ADR-0004). LOCNESS and BAWE (L1 portion) get readers only if access is obtained.
 - Each yields Known-human Documents with metadata: corpus, writer ID, prompt (when available), essay ID, discipline or genre (when available), L1 or country (when available), date or collection period, and corpus role (`train`, `native-control`, `eval-only`).
 - A reader fails loudly on text that can't be dated before November 2022.
 

@@ -5,12 +5,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from .corpus import DocumentMetadata, KnownHumanDocument
 from .generation import (
     AI_SOURCES, AISource, GeneratedText, GenerationFailure, GenerationRequest,
-    Generator, PromptStyle, Source, WritingContext,
+    Generator, PromptStyle, Source, Temperature, WritingContext,
 )
 from .splits import Split, split_essays
 from .text import normalize, segment
@@ -32,8 +32,9 @@ class GenerationEntry(TypedDict):
     source: AISource
     model: str
     prompt_style: PromptStyle
-    temperature: float
+    temperature: Temperature
     date: str
+    cost_usd: NotRequired[float | None]
     accepted: bool
     reason: str
 
@@ -54,6 +55,7 @@ class FrozenDataset:
     generation_manifest: tuple[GenerationEntry, ...]
     rejection_audit: tuple[GenerationEntry, ...]
     split_manifest: dict[str, Split]
+    generation_config: dict[str, Any] | None = None
 
     def paragraphs_for(self, split: Split) -> tuple[ParagraphRow, ...]:
         return tuple(
@@ -70,6 +72,7 @@ class FrozenDataset:
             generation_manifest=tuple(payload["generation_manifest"]),
             rejection_audit=tuple(payload["rejection_audit"]),
             split_manifest=payload["split_manifest"],
+            generation_config=payload.get("generation_config"),
         )
 
 
@@ -151,6 +154,10 @@ def build_dataset(
 
     settings = asdict(config)
     del settings["output_dir"]
+    get_fingerprint = getattr(generator, "fingerprint", None)
+    generation_config = get_fingerprint() if callable(get_fingerprint) else None
+    if generation_config is not None:
+        settings["generation"] = generation_config
     fingerprint = json.dumps([settings, [asdict(doc) for doc in documents]], sort_keys=True)
     input_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
     path = config.output_dir / "dataset.json"
@@ -158,6 +165,9 @@ def build_dataset(
         return _load_matching(config.output_dir, input_hash)
 
     paragraphs, requests = _paragraphs_and_requests(documents, config)
+    prepare_requests = getattr(generator, "prepare_requests", None)
+    if callable(prepare_requests):
+        requests = list(prepare_requests(requests))
     outcomes = _generate(generator, requests)
 
     manifest = []
@@ -174,6 +184,7 @@ def build_dataset(
             prompt_style=request.prompt_style,
             temperature=request.temperature,
             date=outcome.date,
+            cost_usd=outcome.cost_usd,
             accepted=True,
             reason="accepted",
         ))
@@ -192,6 +203,7 @@ def build_dataset(
     essay_splits = split_essays(documents)
     dataset = FrozenDataset(
         input_hash=input_hash,
+        generation_config=generation_config,
         paragraphs=tuple(rows),
         generation_manifest=tuple(manifest),
         rejection_audit=tuple(entry for entry in manifest if not entry["accepted"]),

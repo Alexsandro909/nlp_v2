@@ -7,10 +7,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TypedDict
 
+from .batch_generation import BatchGenerator
 from .corpus import DocumentMetadata, KnownHumanDocument
 from .generation import (
     AI_SOURCES, AISource, GeneratedText, GenerationFailure, GenerationRequest,
-    Generator, PromptStyle, Source, WritingContext,
+    Generator, PromptStyle, Source, Temperature, WritingContext,
 )
 from .splits import Split, split_essays
 from .text import normalize, segment
@@ -32,7 +33,7 @@ class GenerationEntry(TypedDict):
     source: AISource
     model: str
     prompt_style: PromptStyle
-    temperature: float
+    temperature: Temperature
     date: str
     accepted: bool
     reason: str
@@ -151,6 +152,8 @@ def build_dataset(
 
     settings = asdict(config)
     del settings["output_dir"]
+    if isinstance(generator, BatchGenerator):
+        settings["generation"] = asdict(generator.config)
     fingerprint = json.dumps([settings, [asdict(doc) for doc in documents]], sort_keys=True)
     input_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
     path = config.output_dir / "dataset.json"
@@ -158,6 +161,8 @@ def build_dataset(
         return _load_matching(config.output_dir, input_hash)
 
     paragraphs, requests = _paragraphs_and_requests(documents, config)
+    if isinstance(generator, BatchGenerator):
+        requests = [generator.assign(request) for request in requests]
     outcomes = _generate(generator, requests)
 
     manifest = []

@@ -4,7 +4,7 @@ import os
 import sqlite3
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
@@ -122,7 +122,7 @@ class BatchGenerator:
                 SELECT * FROM attempts WHERE request_id = ? ORDER BY rowid DESC LIMIT 1
             """, (request.request_id,)).fetchone()
             if existing:
-                if existing["settings"] != entry.settings:
+                if json.loads(existing["settings"])[:2] != json.loads(entry.settings)[:2]:
                     raise ValueError(f"Generation settings changed for {request.request_id!r}.")
                 if existing["outcome"] is None:
                     jobs[existing["job"]] = None
@@ -156,12 +156,13 @@ class BatchGenerator:
                 if estimate and total + estimate > SPEND_CAP:
                     raise SpendCapExceeded("Generation would exceed the cumulative US$20 cap.")
                 for (source, _), entries in pending.items():
-                    job = uuid.uuid4().hex
-                    db.execute("INSERT INTO jobs VALUES (?, ?, NULL, 'reserved')", (job, source))
-                    db.executemany("""
-                        INSERT INTO attempts (job, request_id, settings, charge) VALUES (?, ?, ?, ?)
-                    """, [(job, item.request.request_id, item.settings, item.reserve) for item in entries])
-                    jobs[job] = None
+                    for chunk in _batch_chunks(entries):
+                        job = uuid.uuid4().hex
+                        db.execute("INSERT INTO jobs VALUES (?, ?, NULL, 'reserved')", (job, source))
+                        db.executemany("""
+                            INSERT INTO attempts (job, request_id, settings, charge) VALUES (?, ?, ?, ?)
+                        """, [(job, item.request.request_id, item.settings, item.reserve) for item in chunk])
+                        jobs[job] = None
 
             for job in jobs:
                 complete.update(self._finish(db, job))
@@ -245,3 +246,18 @@ class BatchGenerator:
 def _outcome(stored: str) -> Outcome:
     fields = json.loads(stored)
     return GeneratedText(**fields) if "text" in fields else GenerationFailure(**fields)
+
+
+def _batch_chunks(entries: Sequence[Prepared]) -> Iterator[list[Prepared]]:
+    chunk: list[Prepared] = []
+    size = 0
+    for entry in entries:
+        # The ASCII serialization also bounds the UTF-8 JSONL sent to OpenAI.
+        line_size = len(json.dumps(entry.line)) + 2
+        if len(chunk) == 50_000 or size + line_size > 190_000_000:
+            yield chunk
+            chunk, size = [], 0
+        chunk.append(entry)
+        size += line_size
+    if chunk:
+        yield chunk

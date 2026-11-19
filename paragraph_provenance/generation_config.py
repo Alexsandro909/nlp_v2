@@ -58,9 +58,11 @@ STYLES: tuple[PromptStyle, ...] = (
 )
 TEMPERATURES = (0.3, 0.7, 1.0)
 # ICNALE L2 settings. Multilingual settings have multiple candidate L1s.
-FIRST_LANGUAGES = (
-    "Chinese", "Indonesian", "Japanese", "Korean", "Malay", "Urdu",
-    "Filipino", "Thai", "Cantonese", "Vietnamese",
+ICNALE_LANGUAGES = (
+    ("China", "Mandarin"), ("Indonesia", "Indonesian"), ("Japan", "Japanese"),
+    ("Korea", "Korean"), ("Singapore/Malaysia", "Malay"), ("Pakistan", "Urdu"),
+    ("Philippines", "Filipino"), ("Thailand", "Thai"), ("Hong Kong", "Cantonese"),
+    ("Taiwan", "Mandarin"),
 )
 
 
@@ -88,13 +90,14 @@ class GenerationConfig:
 
     def prompt(self, request: GenerationRequest) -> str:
         rng = random.Random(f"{self.seed}:{request.request_id}:L1")
+        _, first_language = rng.choice(ICNALE_LANGUAGES)
         directions = {
             "plain": "Write the next paragraph of the assignment.",
             "undergrad persona": "Write as an undergraduate student doing this assignment.",
             "humanize": "Write the next paragraph in natural student prose with varied sentences.",
             "expand-notes": "Identify points implied by the context and develop them into prose.",
             "L2 persona": f"Write as a university student whose first language is "
-                          f"{rng.choice(FIRST_LANGUAGES)} and who writes in English.",
+                          f"{first_language} and who writes in English.",
         }
         context = request.writing_context
         assignment = context.prompt or "(No assignment prompt supplied.)"

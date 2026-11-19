@@ -14,7 +14,7 @@ from .generation import (
     AI_SOURCES, AISource, GeneratedText, GenerationFailure, GenerationRequest,
     Generator, PromptStyle, Source, Temperature, WritingContext,
 )
-from .splits import EvalSet, EvalSlice, Split, essay_key, split_essays
+from .splits import EssayKey, EvalSet, EvalSlice, Split, essay_key, split_essays
 from .text import normalize, segment
 
 
@@ -211,23 +211,19 @@ def _prepare_split_requests(
 
 
 def _test_slices(
-    rows: Sequence[ParagraphRow], config: DatasetConfig, unseen_model_contexts: set[str],
+    rows: Sequence[ParagraphRow], holdouts: Mapping[EssayKey, tuple[EvalSlice, ...]],
+    unseen_model_contexts: set[str],
 ) -> dict[EvalSlice, tuple[str, ...]]:
-    return {
-        "eval-only": tuple(
-            row["paragraph_id"] for row in rows if row["metadata"]["role"] == "eval-only"
-        ),
-        "unseen-corpus": tuple(
-            row["paragraph_id"] for row in rows if row["metadata"]["corpus"] == config.held_out_corpus
-        ),
-        "unseen-discipline": tuple(
-            row["paragraph_id"] for row in rows if config.held_out_discipline is not None
-            and row["metadata"]["discipline"] == config.held_out_discipline
-        ),
-        "unseen-model": tuple(
-            row["paragraph_id"] for row in rows if row["triplet_id"] in unseen_model_contexts
-        ),
+    members: dict[EvalSlice, list[str]] = {
+        "eval-only": [], "unseen-corpus": [], "unseen-discipline": [], "unseen-model": [],
     }
+    for row in rows:
+        metadata = row["metadata"]
+        for name in holdouts.get((metadata["corpus"], metadata["essay_id"]), ()):
+            members[name].append(row["paragraph_id"])
+        if row["triplet_id"] in unseen_model_contexts:
+            members["unseen-model"].append(row["paragraph_id"])
+    return {name: tuple(ids) for name, ids in members.items()}
 
 
 def build_dataset(
@@ -266,10 +262,7 @@ def build_dataset(
         row["triplet_id"] for row in paragraphs
         if row["triplet_id"] is not None
         and essay_splits.assignments[row["metadata"]["corpus"], row["metadata"]["essay_id"]] == "test"
-        and row["metadata"]["role"] != "eval-only"
-        and row["metadata"]["corpus"] != config.held_out_corpus
-        and (config.held_out_discipline is None
-             or row["metadata"]["discipline"] != config.held_out_discipline)
+        and (row["metadata"]["corpus"], row["metadata"]["essay_id"]) not in essay_splits.holdouts
     ]
     unseen_model_contexts = set(Random(config.split_seed).sample(
         model_candidates, min(config.held_out_model_triplets, len(model_candidates)),
@@ -332,7 +325,7 @@ def build_dataset(
         split_exclusions=essay_splits.exclusions,
         split_exclusion_counts=essay_splits.exclusion_counts,
         split_proportions=essay_splits.proportions,
-        test_slices=_test_slices(rows, config, unseen_model_contexts),
+        test_slices=_test_slices(rows, essay_splits.holdouts, unseen_model_contexts),
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:

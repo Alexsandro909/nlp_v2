@@ -1,5 +1,5 @@
 ﻿from collections import Counter, defaultdict
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence
 from dataclasses import dataclass
 from random import Random
 from typing import Literal
@@ -23,6 +23,7 @@ class EssaySplits:
     assignments: dict[EssayKey, Split]
     exclusions: dict[str, dict[str, str]]
     proportions: dict[str, dict[Split, float]]
+    holdouts: dict[EssayKey, tuple[EvalSlice, ...]]
 
     @property
     def exclusion_counts(self) -> dict[str, dict[str, int]]:
@@ -52,6 +53,31 @@ def _draft_family(document: KnownHumanDocument) -> Hashable | None:
     if writer and prompt[0] != "essay" and document.metadata.get("draft_version") is not None:
         return writer, prompt
     return None
+
+
+def _prompt_groups(documents: Sequence[KnownHumanDocument]) -> Iterable[list[KnownHumanDocument]]:
+    parents = list(range(len(documents)))
+    prompt_indices: dict[tuple[str, ...], int] = {}
+
+    def root(index: int) -> int:
+        while index != parents[index]:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    for index, document in enumerate(documents):
+        local_key = ("local", document.metadata["corpus"], *_prompt_key(document))
+        keys = [local_key]
+        if prompt := _prompt_text(document):
+            keys.append(("shared", prompt))
+        for key in keys:
+            previous = prompt_indices.setdefault(key, index)
+            parents[root(index)] = root(previous)
+
+    grouped: dict[int, list[KnownHumanDocument]] = defaultdict(list)
+    for index, document in enumerate(documents):
+        grouped[root(index)].append(document)
+    return grouped.values()
 
 
 def _prompt_assignments(
@@ -114,12 +140,19 @@ def split_essays(
         document for document in documents
         if essay_key(document)[1] not in exclusions.get(document.metadata["corpus"], {})
     ]
-    forced_test = {
-        essay_key(document) for document in eligible
-        if document.metadata["role"] == "eval-only"
-        or document.metadata["corpus"] == held_out_corpus
-        or (held_out_discipline is not None and document.metadata["discipline"] == held_out_discipline)
-    }
+    holdouts: dict[EssayKey, tuple[EvalSlice, ...]] = {}
+    for document in eligible:
+        metadata = document.metadata
+        slices: list[EvalSlice] = []
+        if metadata["role"] == "eval-only":
+            slices.append("eval-only")
+        if metadata["corpus"] == held_out_corpus:
+            slices.append("unseen-corpus")
+        if held_out_discipline is not None and metadata.get("discipline") == held_out_discipline:
+            slices.append("unseen-discipline")
+        if slices:
+            holdouts[essay_key(document)] = tuple(slices)
+    forced_test = set(holdouts)
     assignments = _prompt_assignments(eligible, forced_test, rng)
 
     def groups(group_key: Callable[[KnownHumanDocument], Hashable | None]):
@@ -147,7 +180,7 @@ def split_essays(
             if assignments[essay_key(document)] != split:
                 discard(document, reason)
 
-    for group in groups(_prompt_text):
+    for group in _prompt_groups(eligible):
         trim_bridges(group, "bridging-prompt")
     for group in groups(_writer_key):
         trim_bridges(group, "bridging-writer")
@@ -184,4 +217,12 @@ def split_essays(
         corpus: {split: count[split] / count.total() if count else 0.0 for split in SPLITS}
         for corpus, count in counts.items()
     }
-    return EssaySplits(assignments, exclusions, proportions)
+    retained_holdouts = {
+        key: slices for key, slices in holdouts.items() if key in assignments
+    }
+    selected_slices = {name for names in retained_holdouts.values() for name in names}
+    if held_out_corpus is not None and "unseen-corpus" not in selected_slices:
+        raise ValueError(f"Held-out corpus {held_out_corpus!r} has no retained essays.")
+    if held_out_discipline is not None and "unseen-discipline" not in selected_slices:
+        raise ValueError(f"Held-out discipline {held_out_discipline!r} has no retained essays.")
+    return EssaySplits(assignments, exclusions, proportions, retained_holdouts)

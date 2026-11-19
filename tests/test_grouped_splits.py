@@ -12,17 +12,20 @@ from tests.support import ScriptedGenerator, StubScorer
 
 
 def essay(corpus, essay_id, prompt, *, writer=None, text=None, version=None, role="train",
-          discipline=None, ell_status=None):
+          discipline=None, ell_status=None, prompt_text=None):
     content = text or f"The students discussed how to improve the library near {essay_id}."
     return KnownHumanDocument(content, DocumentMetadata(
         corpus=corpus, essay_id=essay_id, writer_id=writer, writer_id_is_assumed=False,
-        prompt_id=prompt, prompt=None, content_hash=document_content_hash(content),
+        prompt_id=prompt, prompt=prompt_text, content_hash=document_content_hash(content),
         draft_version=version, role=role, discipline=discipline, ell_status=ell_status,
         genre=None, l1=None, country=None, collection_period="2010", native_control_group=None,
     ))
 
 
 class FixtureGenerator:
+    def estimate_cost(self, requests):
+        return 0.0
+
     def generate(self, requests):
         return {
             request.request_id: GeneratedText(
@@ -126,3 +129,20 @@ class GroupedSplitsTests(unittest.TestCase):
             "original": {"train"}, "same-prompt-copy": {"train"}, "another": {"train"},
             "other-writer": {"validation"}, "unlinked": {"test"},
         })
+
+    def test_held_out_prompt_text_also_reserves_its_corpus_local_aliases(self):
+        documents = [
+            essay("Main", "named", "one", prompt_text="A shared topic"),
+            essay("Main", "unnamed", "one"),
+            essay("Main", "unrelated", "two"),
+            essay("Extra", "held", "three", prompt_text=" a Shared  topic "),
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            config = DatasetConfig(Path(root), held_out_corpus="Extra")
+            dataset = build_dataset([documents], FixtureGenerator(), config)
+
+        self.assertEqual(dataset.split_exclusions["Main"], {
+            "named": "bridging-prompt", "unnamed": "bridging-prompt",
+        })
+        self.assertEqual({row["metadata"]["essay_id"] for row in dataset.paragraphs_for("unseen-corpus")},
+                         {"held"})

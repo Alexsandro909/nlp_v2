@@ -70,3 +70,31 @@ class CorpusReaderTests(unittest.TestCase):
             self.assertEqual(metadata["role"], "train")
             self.assertIsNone(metadata["writer_id"])
             self.assertIsNone(metadata["l1"])
+
+    def test_persuade_collapses_discourse_rows_and_preserves_ell_status(self):
+        from paragraph_provenance.persuade import read_persuade
+
+        header = ["essay_id", "full_text", "discourse_id", "task", "prompt_name",
+                  "assignment", "ell_status"]
+        csv_file(self.root / "persuade_corpus_2.0_train.csv", header, [
+            ["P1", ESSAY, "D1", "Independent", "Community", "Should we volunteer?", "No"],
+            ["P2", ESSAY, "D2", "Independent", "Community", "Should we volunteer?", "Yes"],
+            ["P1", ESSAY, "D3", "Independent", "Community", "Should we volunteer?", "No"],
+        ])
+        zip_member(
+            self.root / "persuade_corpus_2.0_test.zip", "persuade_corpus_2.0_test.csv",
+            f"{','.join(header)}\nP3,{ESSAY},D4,Independent,Community,Should we volunteer?, \n",
+        )
+        documents = self.assert_build_accepts(
+            read_persuade(self.root), {("PERSUADE", "P1"), ("PERSUADE", "P2"), ("PERSUADE", "P3")}
+        )
+        for essay, status, role in (
+            ("P1", "No", "native-control"), ("P2", "Yes", "train"), ("P3", None, "eval-only")
+        ):
+            metadata = documents["PERSUADE", essay]
+            self.assertEqual(metadata["ell_status"], status)
+            self.assertEqual(metadata["role"], role)
+            self.assertEqual(metadata["writer_id"], essay)
+            self.assertTrue(metadata["writer_id_is_assumed"])
+            self.assertEqual(metadata["prompt_id"], "Community")
+            self.assertEqual(metadata["prompt"], "Should we volunteer?")

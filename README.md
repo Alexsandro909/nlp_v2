@@ -17,6 +17,16 @@ network access or corpus downloads once the environment is synced.
 - `pelic.read_pelic(compiled_csv, question_csv=None)` yields Known-human
   Documents. Pass one Document iterable per corpus to
   `dataset.build_dataset(corpora, generator, config)`.
+- Corpus readers accept a local `root` keyword. When a CSV row supplies an
+  ISO writing date (`collection_date`, `written_date`, `created_date`, or
+  `date`), the reader records it and rejects any date on or after
+  2022-11-01. Rows without a date use the PELIC semester or the documented
+  collection period of the ELLIPSE, PERSUADE or ICNALE release. ICNALE
+  essay files have no per-essay date field.
+- `DocumentMetadata.content_hash` is the SHA-256 hex digest of the essay
+  text encoded as UTF-8 after Unicode NFC normalization and whitespace
+  collapsing. It preserves case and punctuation. Readers retain each
+  corpus record so grouped splits can use this hash across corpora.
 - `generation.Generator.estimate_cost(requests)` returns the estimated batch
   cost in USD before generation. `generate(requests)` returns one dated
   `GeneratedText` or `GenerationFailure` per request ID. Both outcome types

@@ -12,6 +12,7 @@ from tests.support import ScriptedGenerator
 
 
 ESSAY = "We repaired the fence together and shared the cost of the materials."
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def csv_file(path, header, rows):
@@ -61,8 +62,7 @@ class CorpusReaderTests(unittest.TestCase):
         csv_file(repo / "ELLIPSE_Final_github_train.csv", header, [
             ["E1", ESSAY, "Independent", "Community projects", "train"],
         ])
-        zip_member(repo / "ELLIPSE_Final_github_test.zip", "ELLIPSE_Final_github_test.csv",
-                   f"{','.join(header)}\nE2,{ESSAY},Independent,Community projects,test\n")
+        shutil.copyfile(FIXTURES / "ELLIPSE_Final_github_test.zip", repo / "ELLIPSE_Final_github_test.zip")
         documents = self.assert_build_accepts(
             read_ellipse(self.root), {("ELLIPSE", "E1"), ("ELLIPSE", "E2")}
         )
@@ -83,10 +83,8 @@ class CorpusReaderTests(unittest.TestCase):
             ["raw2", "P2", ESSAY, "D2", "Independent", "Community", "Should we volunteer?", "Yes"],
             ["raw1", "P1", ESSAY, "D3", "Independent", "Community", "Should we volunteer?", "No"],
         ])
-        zip_member(
-            self.root / "persuade_corpus_2.0_test.zip", "persuade_corpus_2.0_test.csv",
-            f"{','.join(header)}\nraw1,P3,{ESSAY},D4,Independent,Community,Should we volunteer?, \n",
-        )
+        archive = "persuade_corpus_2.0_test.zip"
+        shutil.copyfile(FIXTURES / archive, self.root / archive)
         documents = self.assert_build_accepts(
             read_persuade(self.root), {("PERSUADE", "P1"), ("PERSUADE", "P2"), ("PERSUADE", "P3")}
         )
@@ -100,6 +98,42 @@ class CorpusReaderTests(unittest.TestCase):
             self.assertTrue(metadata["writer_id_is_assumed"])
             self.assertEqual(metadata["prompt_id"], "Community")
             self.assertEqual(metadata["prompt"], "Should we volunteer?")
+        self.assertEqual(documents["PERSUADE", "P3"]["collection_period"], "2020-05-01")
+
+    def test_readers_keep_cross_corpus_duplicates_with_the_same_content_hash(self):
+        from paragraph_provenance.ellipse import read_ellipse
+        from paragraph_provenance.persuade import read_persuade
+
+        csv_file(self.root / "repo" / "ELLIPSE_Final_github_train.csv",
+                 ["text_id_kaggle", "full_text", "prompt"],
+                 [["E1", "  Caf\u00e9\r\n\r\nwriting sample. ", "Community"]])
+        csv_file(self.root / "persuade_corpus_2.0_train.csv",
+                 ["essay_id_comp", "full_text", "prompt_name", "assignment", "ell_status"],
+                 [["P1", "Cafe\u0301 writing\tsample.", "Community", "Write an essay.", "Yes"],
+                  ["P2", "A different essay.", "Community", "Write an essay.", "Yes"]])
+        ellipse_reader = read_ellipse(self.root)
+        self.addCleanup(ellipse_reader.close)
+        ellipse = next(ellipse_reader)
+        persuade = read_persuade(self.root)
+        self.addCleanup(persuade.close)
+        duplicate = next(persuade)
+        distinct = next(persuade)
+        self.assertNotEqual(ellipse.metadata["essay_id"], duplicate.metadata["essay_id"])
+        self.assertEqual(ellipse.metadata["content_hash"], duplicate.metadata["content_hash"])
+        self.assertNotEqual(ellipse.metadata["content_hash"], distinct.metadata["content_hash"])
+
+    def test_ellipse_honors_row_dates_and_refuses_the_cutoff_date(self):
+        from paragraph_provenance.ellipse import read_ellipse
+
+        csv_file(self.root / "repo" / "ELLIPSE_Final_github_train.csv",
+                 ["text_id_kaggle", "full_text", "prompt", "collection_date"],
+                 [["E1", ESSAY, "Community", "2022-10-31"],
+                  ["E2", ESSAY, "Community", "2022-11-01"]])
+        reader = read_ellipse(self.root)
+        self.addCleanup(reader.close)
+        self.assertEqual(next(reader).metadata["collection_period"], "2022-10-31")
+        with self.assertRaisesRegex(ValueError, "ELLIPSE essay E2.*2022-11-01"):
+            next(reader)
 
     def test_icnale_reads_only_original_essays_and_groups_writers_across_prompts(self):
         from paragraph_provenance.icnale import read_icnale
@@ -140,7 +174,7 @@ class CorpusReaderTests(unittest.TestCase):
     def test_icnale_decrypts_the_archive_with_the_runtime_password(self):
         from paragraph_provenance.icnale import read_icnale
 
-        fixture = Path(__file__).parent / "fixtures" / "ICNALE_WE_2.6.zip"
+        fixture = FIXTURES / "ICNALE_WE_2.6.zip"
         shutil.copyfile(fixture, self.root / fixture.name)
         with patch.dict("os.environ", {"ICNALE_ZIP_PASSWORD": "wrong"}):
             with self.assertRaisesRegex(ValueError, "ICNALE_ZIP_PASSWORD could not decrypt"):
@@ -148,6 +182,15 @@ class CorpusReaderTests(unittest.TestCase):
         with patch.dict("os.environ", {"ICNALE_ZIP_PASSWORD": "fixture"}):
             documents = list(read_icnale(self.root))
         self.assertEqual([doc.text for doc in documents], [ESSAY])
+
+    def test_icnale_records_why_an_encrypted_member_was_skipped(self):
+        from paragraph_provenance.icnale import read_icnale
+
+        fixture = FIXTURES / "ICNALE_WE_2.6.zip"
+        shutil.copyfile(fixture, self.root / fixture.name)
+        with patch.dict("os.environ", {"ICNALE_ZIP_PASSWORD": ""}):
+            with self.assertWarnsRegex(UserWarning, "Skipping 1 encrypted ICNALE.*ICNALE_ZIP_PASSWORD"):
+                self.assertEqual(list(read_icnale(self.root)), [])
 
     def test_pelic_preserves_drafts_with_missing_prompt_stems(self):
         from paragraph_provenance.pelic import read_pelic

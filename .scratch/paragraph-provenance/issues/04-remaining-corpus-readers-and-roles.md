@@ -35,3 +35,4 @@ ICNALE is `eval-only`, with its country and native-control groups preserved. PER
 | PELIC | 46,204 | 113,592 |
 | ELLIPSE | 6,482 | 35,737 |
 | PERSUADE 2.0 | 25,996 | 140,959 |
+| ICNALE | pending: correct ICNALE_ZIP_PASSWORD needed | pending: correct ICNALE_ZIP_PASSWORD needed |

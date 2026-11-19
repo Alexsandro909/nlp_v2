@@ -1,5 +1,5 @@
 import csv
-from collections.abc import Generator, Iterator
+from collections.abc import Generator
 from io import TextIOWrapper
 from pathlib import Path
 from typing import Literal, TextIO
@@ -13,11 +13,12 @@ from .corpus import (
 
 def read_persuade(root: Path = RAW_CORPORA / "persuade") -> Generator[KnownHumanDocument, None, None]:
     """Read one Document per essay from the PERSUADE 2.0 train and test files."""
-    seen: set[str] = set()
+    essays: dict[str, KnownHumanDocument] = {}
+    dates: dict[str, str] = {}
     with (root / "persuade_corpus_2.0_train.csv").open(
         encoding="utf-8-sig", newline=""
     ) as file:
-        yield from _read_essays(file, seen)
+        _collect_essays(file, essays, dates)
     # The corpus README publishes the test archive password.
     with ZipFile(root / "persuade_corpus_2.0_test.zip") as archive:
         with TextIOWrapper(
@@ -25,18 +26,27 @@ def read_persuade(root: Path = RAW_CORPORA / "persuade") -> Generator[KnownHuman
             encoding="utf-8-sig",
             newline="",
         ) as file:
-            yield from _read_essays(file, seen)
+            _collect_essays(file, essays, dates)
+
+    # Discourse rows for an essay can appear later, so settle dates before yielding.
+    for essay_id, document in essays.items():
+        if essay_id in dates:
+            document.metadata["collection_period"] = dates[essay_id]
+        yield document
 
 
-def _read_essays(file: TextIO, seen: set[str]) -> Iterator[KnownHumanDocument]:
+def _collect_essays(
+    file: TextIO, essays: dict[str, KnownHumanDocument], dates: dict[str, str]
+) -> None:
     for row in csv.DictReader(file):
         # The competition ID distinguishes essays that share a raw essay_id.
         essay_id = row["essay_id_comp"]
         period = row_collection_date(row, f"PERSUADE essay {essay_id}")
-        # Discourse rows repeat essay IDs. Keep the first occurrence in source order.
-        if essay_id in seen:
+        if period is not None:
+            dates[essay_id] = max(dates.get(essay_id, period), period)
+        # Preserve the first row's text and non-date metadata.
+        if essay_id in essays:
             continue
-        seen.add(essay_id)
         content = row["full_text"]
         status = row["ell_status"].strip()
         ell_status: Literal["Yes", "No"] | None
@@ -62,10 +72,10 @@ def _read_essays(file: TextIO, seen: set[str]) -> Iterator[KnownHumanDocument]:
             genre="persuasive",
             l1=None,
             country="USA",  # Collection context, not writer nationality.
-            collection_period=period or "2010–2020",  # 2.0 annotates the 1.0 essays.
+            collection_period="2010–2020",  # 2.0 annotates the 1.0 essays.
             role=role,
             draft_version=None,
             native_control_group="non-ELL" if ell_status == "No" else None,
             ell_status=ell_status,
         )
-        yield KnownHumanDocument(content, metadata)
+        essays[essay_id] = KnownHumanDocument(content, metadata)

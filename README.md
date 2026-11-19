@@ -23,6 +23,9 @@ network access or corpus downloads once the environment is synced.
   2022-11-01. Rows without a date use the PELIC semester or the documented
   collection period of the ELLIPSE, PERSUADE or ICNALE release. ICNALE
   essay files have no per-essay date field.
+- PERSUADE validates the dates on every discourse row and uses the latest
+  explicit date across an essay's rows. ICNALE requires a working
+  `ICNALE_ZIP_PASSWORD` to load its evaluation cohort.
 - `DocumentMetadata.content_hash` is the SHA-256 hex digest of the essay
   text encoded as UTF-8 after Unicode NFC normalization and whitespace
   collapsing. It preserves case and punctuation. Readers retain each

@@ -47,8 +47,8 @@ def document_content_hash(text: str) -> str:
 
 
 def row_collection_date(row: Mapping[str, str | None], document_id: str) -> str | None:
-    """Validate every supplied ISO writing date and retain the first in field order."""
-    period = None
+    """Validate every supplied ISO writing date and retain the latest."""
+    latest: date | None = None
     for field in _DATE_FIELDS:
         value = (row.get(field) or "").strip()
         if not value:
@@ -61,6 +61,5 @@ def row_collection_date(row: Mapping[str, str | None], document_id: str) -> str 
             raise ValueError(
                 f"{document_id} has {field} {value!r} on or after {_CUTOFF.isoformat()}."
             )
-        if period is None:
-            period = collected.isoformat()
-    return period
+        latest = max(latest or collected, collected)
+    return latest.isoformat() if latest is not None else None

@@ -2,8 +2,8 @@ import os
 import re
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
-from warnings import warn
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
+from zlib import error as DecompressionError
 
 from .corpus import RAW_CORPORA, DocumentMetadata, KnownHumanDocument, document_content_hash
 
@@ -33,17 +33,9 @@ def read_icnale(root: Path = RAW_CORPORA / "icnale") -> Iterator[KnownHumanDocum
         if not members:
             raise ValueError("ICNALE archive has no verified pre-November-2022 Written Essays.")
         password = os.environ.get("ICNALE_ZIP_PASSWORD")
-        secret = password.encode() if password else None
         if not password:
-            readable = [member for member in members if not archive.getinfo(member).flag_bits & 1]
-            skipped = len(members) - len(readable)
-            if skipped:
-                warn(
-                    f"Skipping {skipped} encrypted ICNALE Written Essays members because "
-                    "ICNALE_ZIP_PASSWORD is unset.",
-                    stacklevel=2,
-                )
-            members = readable
+            raise ValueError("Set ICNALE_ZIP_PASSWORD to read the ICNALE Written Essays archive.")
+        secret = password.encode()
         for member in members:
             essay_id = PurePosixPath(member).stem
             match = _ESSAY_ID.fullmatch(essay_id)
@@ -55,9 +47,10 @@ def read_icnale(root: Path = RAW_CORPORA / "icnale") -> Iterator[KnownHumanDocum
                 raise ValueError(f"ICNALE member {member!r} has an inconsistent native-control group.")
             try:
                 text = archive.read(member, pwd=secret).decode("utf-8-sig")
-            except RuntimeError as error:
+            except (RuntimeError, BadZipFile, DecompressionError) as error:
                 raise ValueError(
-                    "ICNALE_ZIP_PASSWORD could not decrypt the Written Essays archive."
+                    "ICNALE_ZIP_PASSWORD could not decrypt the Written Essays archive. "
+                    "Check the password and archive integrity."
                 ) from error
             metadata = DocumentMetadata(
                 corpus="ICNALE",

@@ -77,11 +77,11 @@ class CorpusReaderTests(unittest.TestCase):
         from paragraph_provenance.persuade import read_persuade
 
         header = ["essay_id", "essay_id_comp", "full_text", "discourse_id", "task", "prompt_name",
-                  "assignment", "ell_status"]
+                  "assignment", "ell_status", "date"]
         csv_file(self.root / "persuade_corpus_2.0_train.csv", header, [
-            ["raw1", "P1", ESSAY, "D1", "Independent", "Community", "Should we volunteer?", "No"],
-            ["raw2", "P2", ESSAY, "D2", "Independent", "Community", "Should we volunteer?", "Yes"],
-            ["raw1", "P1", ESSAY, "D3", "Independent", "Community", "Should we volunteer?", "No"],
+            ["raw1", "P1", ESSAY, "D1", "Independent", "Community", "Should we volunteer?", "No", ""],
+            ["raw2", "P2", ESSAY, "D2", "Independent", "Community", "Should we volunteer?", "Yes", ""],
+            ["raw1", "P1", ESSAY, "D3", "Independent", "Community", "Should we volunteer?", "No", "2019-04-12"],
         ])
         archive = "persuade_corpus_2.0_test.zip"
         shutil.copyfile(FIXTURES / archive, self.root / archive)
@@ -98,7 +98,18 @@ class CorpusReaderTests(unittest.TestCase):
             self.assertTrue(metadata["writer_id_is_assumed"])
             self.assertEqual(metadata["prompt_id"], "Community")
             self.assertEqual(metadata["prompt"], "Should we volunteer?")
+        self.assertEqual(documents["PERSUADE", "P1"]["collection_period"], "2019-04-12")
         self.assertEqual(documents["PERSUADE", "P3"]["collection_period"], "2020-05-01")
+
+    def test_persuade_rejects_a_post_cutoff_date_on_a_later_discourse_row(self):
+        from paragraph_provenance.persuade import read_persuade
+
+        csv_file(self.root / "persuade_corpus_2.0_train.csv",
+                 ["essay_id_comp", "full_text", "prompt_name", "assignment", "ell_status", "date"],
+                 [["P1", ESSAY, "Community", "Write an essay.", "Yes", "2022-10-31"],
+                  ["P1", ESSAY, "Community", "Write an essay.", "Yes", "2022-11-01"]])
+        with self.assertRaisesRegex(ValueError, "PERSUADE essay P1.*2022-11-01"):
+            next(read_persuade(self.root))
 
     def test_readers_keep_cross_corpus_duplicates_with_the_same_content_hash(self):
         from paragraph_provenance.ellipse import read_ellipse
@@ -111,6 +122,8 @@ class CorpusReaderTests(unittest.TestCase):
                  ["essay_id_comp", "full_text", "prompt_name", "assignment", "ell_status"],
                  [["P1", "Cafe\u0301 writing\tsample.", "Community", "Write an essay.", "Yes"],
                   ["P2", "A different essay.", "Community", "Write an essay.", "Yes"]])
+        archive = "persuade_corpus_2.0_test.zip"
+        shutil.copyfile(FIXTURES / archive, self.root / archive)
         ellipse_reader = read_ellipse(self.root)
         self.addCleanup(ellipse_reader.close)
         ellipse = next(ellipse_reader)
@@ -183,14 +196,14 @@ class CorpusReaderTests(unittest.TestCase):
             documents = list(read_icnale(self.root))
         self.assertEqual([doc.text for doc in documents], [ESSAY])
 
-    def test_icnale_records_why_an_encrypted_member_was_skipped(self):
+    def test_icnale_requires_a_password_for_the_encrypted_archive(self):
         from paragraph_provenance.icnale import read_icnale
 
         fixture = FIXTURES / "ICNALE_WE_2.6.zip"
         shutil.copyfile(fixture, self.root / fixture.name)
         with patch.dict("os.environ", {"ICNALE_ZIP_PASSWORD": ""}):
-            with self.assertWarnsRegex(UserWarning, "Skipping 1 encrypted ICNALE.*ICNALE_ZIP_PASSWORD"):
-                self.assertEqual(list(read_icnale(self.root)), [])
+            with self.assertRaisesRegex(ValueError, "Set ICNALE_ZIP_PASSWORD"):
+                list(read_icnale(self.root))
 
     def test_pelic_preserves_drafts_with_missing_prompt_stems(self):
         from paragraph_provenance.pelic import read_pelic

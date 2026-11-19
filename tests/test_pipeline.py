@@ -79,6 +79,24 @@ class WalkingSkeletonTests(unittest.TestCase):
         replay = build_dataset(self.corpora, ScriptedGenerator({}), self.config)
         self.assertEqual(replay, dataset)
 
+    def test_rejections_exclude_entire_triplets_and_are_audited(self):
+        examples = {
+            "PELIC:1:0:Claude": ("Here is the next paragraph: one two three four five", "meta_text"),
+            "PELIC:1:1:Claude": ("Too short", "length"),
+            "PELIC:2:0:Claude": ("One two three four five six seven eight nine", "length"),
+            "PELIC:2:1:Claude": ("Our neighbor brought spare nails.", "overlap"),
+        }
+        for request_id, (text, _) in examples.items():
+            self.generator.outputs[request_id] = GeneratedText(text, "2026-01-01")
+        dataset = build_dataset(self.corpora, self.generator, self.config)
+        rejected = {e["request_id"]: e["reason"] for e in dataset.rejection_audit}
+        self.assertEqual(rejected, {key: value[1] for key, value in examples.items()})
+        self.assertEqual(dataset.rejection_counts, {"meta_text": 1, "length": 2, "overlap": 1})
+        self.assertEqual(dataset.incomplete_triplet_count, 4)
+        self.assertEqual(len(dataset.paragraphs), 6)
+        self.assertEqual(dataset.config["incomplete_triplet_rule"], "exclude")
+        self.assertEqual(build_dataset(self.corpora, ScriptedGenerator({}), self.config), dataset)
+
     def test_generation_failures_leave_output_location_retryable(self):
         failed_ids = ("PELIC:1:0:Claude", "PELIC:2:1:ChatGPT")
         original = {request_id: self.generator.outputs[request_id] for request_id in failed_ids}

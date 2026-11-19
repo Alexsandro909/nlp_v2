@@ -21,9 +21,11 @@ Corpus access. The readers in ticket 04 need the real files to match their forma
 
 **Status:** ready-for-human
 
-- [ ] The guided setup script exists and can be re-run safely; it skips steps already done
-- [ ] Anthropic and OpenAI keys are stored locally, git-ignored, and each passes a one-call smoke check
-- [ ] A spend limit is set in both provider consoles
+**Progress (2026-11-19):** PELIC, ELLIPSE and ICNALE WE 2.6 downloaded and checksummed. Still open: LOCNESS (the distributor's request form is broken; access requested by email) and BAWE (the Oxford archive server resets every connection from this machine).
+
+- [x] The guided setup script exists and can be re-run safely; it skips steps already done
+- [x] Anthropic and OpenAI keys are stored locally, git-ignored, and each passes a one-call smoke check
+- [x] A spend limit is set in both provider consoles
 - [ ] All five corpora are downloaded into the raw-data location, unmodified, with their licence terms recorded
-- [ ] ICNALE's ML-use permission is confirmed or flagged as a risk in the research notes
-- [ ] No secret or corpus text is committed to git
+- [x] ICNALE's ML-use permission is confirmed or flagged as a risk in the research notes
+- [x] No secret or corpus text is committed to git

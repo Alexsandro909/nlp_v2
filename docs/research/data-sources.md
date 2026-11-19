@@ -46,7 +46,7 @@ These matter because AI text will never contain them. If they are left in, they 
 
 | Corpus | How to obtain | Cost | Licence / redistribution | Obtainability risk |
 |---|---|---|---|---|
-| ICNALE | Register via form; a password unzips `ICNALE_WE_2.6.zip` [27] | Free [27] | Terms of Use item 7 prohibits reproducing or redistributing all or part of the data [1]. ML-training permission is **UNVERIFIED** | Low to get. Medium on licence clarity |
+| ICNALE | Register via form; a password unzips `ICNALE_WE_2.6.zip` [27] | Free [27] | Terms of Use item 7 prohibits reproducing or redistributing all or part of the data [1]. **Checked 2026-11-19:** the Terms of Use (items 1–7) do not mention ML use either way. The developer accepted eval-only use; this rests on silence, not an explicit grant, so it stays a low residual risk and no ICNALE text may appear in any released artefact | Low to get. Medium on licence clarity |
 | ICLE v3 | Buy single-user, multi-user or site licence (i6doc / Presses universitaires de Louvain). Access is via a web interface with "corpus download facilities" [5]. A planned free release is delayed with no date [2] | Paid; price **UNVERIFIED** [5] | "Non-profit educational purposes only" [5]. Bulk full-text export is **UNVERIFIED** | **High**: cost, web-only access, non-profit clause |
 | PELIC | GitHub (Git-LFS CSVs) [6] | Free | CC BY-NC-ND 4.0 [6]. No redistribution of modified data; non-commercial | Low |
 | EFCAMDAT | Request form with academic email; admin approval; Google Drive [7] | Free | User Agreement PDF, research purposes [7]. Detailed terms **UNVERIFIED** | Medium (approval gate) |

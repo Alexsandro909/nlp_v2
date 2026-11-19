@@ -13,17 +13,20 @@ Corpus access. The readers in ticket 04 need the real files to match their forma
 - ELLIPSE: public.
 - LOCNESS: request access from its distributor.
 - BAWE: accept the Oxford Text Archive agreement and download.
+- PERSUADE 2.0: public (Google Drive, linked from GitHub). Added 2026-11-19 as the main native control (ADR-0004); LOCNESS and BAWE became optional.
 - ICNALE Written Essays: register on the ICNALE site; the download is password-protected. Exclude the newer post-2022 "WE Plus" module.
 - Place every corpus in a git-ignored raw-data location, untouched.
 - Record each licence's terms next to the files. In particular, check whether ICNALE's terms allow ML use (marked unverified in `docs/research/data-sources.md`).
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-human
+**Status:** resolved
 
-- [ ] The guided setup script exists and can be re-run safely; it skips steps already done
-- [ ] Anthropic and OpenAI keys are stored locally, git-ignored, and each passes a one-call smoke check
-- [ ] A spend limit is set in both provider consoles
-- [ ] All five corpora are downloaded into the raw-data location, unmodified, with their licence terms recorded
-- [ ] ICNALE's ML-use permission is confirmed or flagged as a risk in the research notes
-- [ ] No secret or corpus text is committed to git
+**Progress (2026-11-19):** PELIC, ELLIPSE, PERSUADE 2.0 and ICNALE WE 2.6 downloaded and checksummed. Every acceptance item is met. Optional and still pending: LOCNESS (the request form is broken; access requested by email) and BAWE (the Oxford archive resets every connection from this machine). When either arrives, re-run `scripts/setup-00.sh`.
+
+- [x] The guided setup script exists and can be re-run safely; it skips steps already done
+- [x] Anthropic and OpenAI keys are stored locally, git-ignored, and each passes a one-call smoke check
+- [x] A spend limit is set in both provider consoles
+- [x] The four required corpora (PELIC, ELLIPSE, PERSUADE, ICNALE) are downloaded into the raw-data location, unmodified, with their licence terms recorded
+- [x] ICNALE's ML-use permission is confirmed or flagged as a risk in the research notes
+- [x] No secret or corpus text is committed to git

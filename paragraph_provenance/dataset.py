@@ -2,7 +2,7 @@ import hashlib
 import json
 import os
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, NotRequired, TypedDict
@@ -12,7 +12,7 @@ from .generation import (
     AI_SOURCES, AISource, GeneratedText, GenerationFailure, GenerationRequest,
     Generator, PromptStyle, Source, Temperature, WritingContext,
 )
-from .splits import Split, split_essays
+from .splits import EvalSet, EvalSlice, SPLITS, Split, essay_key, split_essays
 from .text import normalize, segment
 
 
@@ -46,6 +46,7 @@ class DatasetConfig:
     chatgpt_model: str = "scripted-chatgpt"
     prompt_style: PromptStyle = "plain"
     temperature: float = 0.0
+    split_seed: int = 0
 
 
 @dataclass(frozen=True)
@@ -56,11 +57,20 @@ class FrozenDataset:
     rejection_audit: tuple[GenerationEntry, ...]
     split_manifest: dict[str, Split]
     generation_config: dict[str, Any] | None = None
+    split_exclusions: dict[str, dict[str, str]] = field(default_factory=dict)
+    split_exclusion_counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    split_proportions: dict[str, dict[Split, float]] = field(default_factory=dict)
+    test_slices: dict[EvalSlice, tuple[str, ...]] = field(default_factory=dict)
 
-    def paragraphs_for(self, split: Split) -> tuple[ParagraphRow, ...]:
+    def paragraphs_for(self, split: EvalSet) -> tuple[ParagraphRow, ...]:
+        if split in SPLITS:
+            members = {paragraph_id for paragraph_id, assigned in self.split_manifest.items()
+                       if assigned == split}
+        else:
+            members = set(self.test_slices.get(split, ()))
         return tuple(
             row for row in self.paragraphs
-            if not row["not_assessed"] and self.split_manifest[row["paragraph_id"]] == split
+            if not row["not_assessed"] and row["paragraph_id"] in members
         )
 
     @classmethod
@@ -73,6 +83,10 @@ class FrozenDataset:
             rejection_audit=tuple(payload["rejection_audit"]),
             split_manifest=payload["split_manifest"],
             generation_config=payload.get("generation_config"),
+            split_exclusions=payload.get("split_exclusions", {}),
+            split_exclusion_counts=payload.get("split_exclusion_counts", {}),
+            split_proportions=payload.get("split_proportions", {}),
+            test_slices={name: tuple(ids) for name, ids in payload.get("test_slices", {}).items()},
         )
 
 
@@ -147,8 +161,8 @@ def build_dataset(
     corpora: Iterable[Iterable[KnownHumanDocument]], generator: Generator, config: DatasetConfig
 ) -> FrozenDataset:
     """Build or reuse the frozen dataset at config.output_dir."""
-    documents = [doc for corpus in corpora for doc in corpus]
-    essay_ids = {(doc.metadata["corpus"], doc.metadata["essay_id"]) for doc in documents}
+    documents = sorted((doc for corpus in corpora for doc in corpus), key=essay_key)
+    essay_ids = {essay_key(doc) for doc in documents}
     if len(essay_ids) != len(documents):
         raise ValueError("Each (corpus, essay ID) must identify a single Document.")
 
@@ -164,7 +178,9 @@ def build_dataset(
     if path.exists():
         return _load_matching(config.output_dir, input_hash)
 
-    paragraphs, requests = _paragraphs_and_requests(documents, config)
+    essay_splits = split_essays(documents, seed=config.split_seed)
+    retained = [doc for doc in documents if essay_key(doc) in essay_splits.assignments]
+    paragraphs, requests = _paragraphs_and_requests(retained, config)
     prepare_requests = getattr(generator, "prepare_requests", None)
     if callable(prepare_requests):
         requests = list(prepare_requests(requests))
@@ -200,7 +216,6 @@ def build_dataset(
             counterpart["source"] = request.source
             rows.append(counterpart)
 
-    essay_splits = split_essays(documents)
     dataset = FrozenDataset(
         input_hash=input_hash,
         generation_config=generation_config,
@@ -208,9 +223,17 @@ def build_dataset(
         generation_manifest=tuple(manifest),
         rejection_audit=tuple(entry for entry in manifest if not entry["accepted"]),
         split_manifest={
-            row["paragraph_id"]: essay_splits[row["metadata"]["corpus"], row["metadata"]["essay_id"]]
+            row["paragraph_id"]: essay_splits.assignments[
+                row["metadata"]["corpus"], row["metadata"]["essay_id"]
+            ]
             for row in rows
         },
+        split_exclusions=essay_splits.exclusions,
+        split_exclusion_counts=essay_splits.exclusion_counts,
+        split_proportions=essay_splits.proportions,
+        test_slices={"eval-only": tuple(
+            row["paragraph_id"] for row in rows if row["metadata"]["role"] == "eval-only"
+        )},
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:

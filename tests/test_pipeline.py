@@ -30,7 +30,8 @@ class WalkingSkeletonTests(unittest.TestCase):
                     "class_id": "w",
                     "question_id": index,
                     "version": 1,
-                    "text": "We mended the wooden fence.\n\nOur neighbor brought spare nails.",
+                    "text": f"We mended the {('wooden', 'garden', 'broken')[index - 1]} fence."
+                            "\n\nOur neighbor brought spare nails.",
                 })
         prompts = root / "question.csv"
         prompts.write_text(
@@ -115,6 +116,8 @@ class WalkingSkeletonTests(unittest.TestCase):
         dataset = build_dataset(self.corpora, self.generator, self.config)
         scorer = StubScorer({
             "We mended the wooden fence.": ParagraphScore(0.1, 0.5),
+            "We mended the garden fence.": ParagraphScore(0.1, 0.5),
+            "We mended the broken fence.": ParagraphScore(0.1, 0.5),
             "Our neighbor brought spare nails.": ParagraphScore(0.1, 0.5),
             "The damaged boards needed replacing.": ParagraphScore(0.9, 0.9),
             "A simple repair improved safety.": ParagraphScore(0.9, 0.9),

@@ -1,26 +1,187 @@
-from collections.abc import Sequence
+﻿from collections import Counter, defaultdict
+from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass
+from random import Random
 from typing import Literal
 
 from .corpus import KnownHumanDocument
 
 
 type Split = Literal["train", "validation", "test"]
+type EvalSlice = Literal["eval-only", "unseen-discipline", "unseen-corpus", "unseen-model"]
+type EvalSet = Split | EvalSlice
+type EssayKey = tuple[str, str]
+SPLITS: tuple[Split, ...] = ("train", "validation", "test")
 
 
-def split_essays(documents: Sequence[KnownHumanDocument]) -> dict[tuple[str, str], Split]:
-    """Assign each essay to one split in stable corpus and essay ID order."""
-    eligible = sorted(
-        (doc.metadata["corpus"], doc.metadata["essay_id"])
-        for doc in documents
-        if doc.metadata["role"] != "eval-only"
-    )
-    holdout = max(1, len(eligible) // 5)
-    splits: dict[tuple[str, str], Split] = dict.fromkeys(eligible, "train")
-    if len(eligible) >= 2:
-        splits.update(dict.fromkeys(eligible[-holdout:], "test"))
-    if len(eligible) >= 3:
-        splits.update(dict.fromkeys(eligible[-2 * holdout:-holdout], "validation"))
-    for doc in documents:
-        if doc.metadata["role"] == "eval-only":
-            splits[doc.metadata["corpus"], doc.metadata["essay_id"]] = "test"
-    return splits
+def essay_key(document: KnownHumanDocument) -> EssayKey:
+    return document.metadata["corpus"], document.metadata["essay_id"]
+
+
+@dataclass(frozen=True)
+class EssaySplits:
+    assignments: dict[EssayKey, Split]
+    exclusions: dict[str, dict[str, str]]
+    proportions: dict[str, dict[Split, float]]
+
+    @property
+    def exclusion_counts(self) -> dict[str, dict[str, int]]:
+        return {corpus: dict(Counter(reasons.values())) for corpus, reasons in self.exclusions.items()}
+
+
+def _prompt_text(document: KnownHumanDocument) -> str | None:
+    return " ".join((document.metadata["prompt"] or "").casefold().split()) or None
+
+
+def _prompt_key(document: KnownHumanDocument) -> tuple[str, str]:
+    if prompt_id := document.metadata["prompt_id"]:
+        return "id", prompt_id
+    if prompt := _prompt_text(document):
+        return "text", prompt
+    return "essay", document.metadata["essay_id"]
+
+
+def _writer_key(document: KnownHumanDocument) -> tuple[str, str] | None:
+    writer = document.metadata["writer_id"]
+    return (document.metadata["corpus"], writer) if writer else None
+
+
+def _draft_family(document: KnownHumanDocument) -> Hashable | None:
+    writer = _writer_key(document)
+    prompt = _prompt_key(document)
+    if writer and prompt[0] != "essay" and document.metadata["draft_version"] is not None:
+        return writer, prompt
+    return None
+
+
+def _prompt_assignments(
+    documents: Sequence[KnownHumanDocument], forced_test: set[EssayKey], rng: Random,
+) -> dict[EssayKey, Split]:
+    by_corpus = defaultdict(list)
+    for document in documents:
+        by_corpus[document.metadata["corpus"]].append(document)
+
+    assignments: dict[EssayKey, Split] = {}
+    for corpus_documents in by_corpus.values():
+        prompts = defaultdict(list)
+        for document in corpus_documents:
+            prompts[_prompt_key(document)].append(essay_key(document))
+        buckets = list(prompts.values())
+        rng.shuffle(buckets)
+        buckets.sort(key=len, reverse=True)
+        targets = dict(zip(SPLITS, (len(corpus_documents) * share for share in (0.7, 0.15, 0.15))))
+        counts: Counter[Split] = Counter()
+        open_buckets = []
+        for bucket in buckets:
+            if forced_test.intersection(bucket):
+                assignments.update(dict.fromkeys(bucket, "test"))
+                counts["test"] += len(bucket)
+            else:
+                open_buckets.append(bucket)
+
+        # Leave a prompt for each split when the corpus has enough prompts.
+        active_splits = SPLITS if len(buckets) >= 3 else ("train", "test")[:len(buckets)]
+        for index, bucket in enumerate(open_buckets):
+            empty = [split for split in active_splits if counts[split] == 0]
+            choices = empty if len(open_buckets) - index <= len(empty) else active_splits
+            split = max(choices, key=lambda candidate: targets[candidate] - counts[candidate])
+            assignments.update(dict.fromkeys(bucket, split))
+            counts[split] += len(bucket)
+    return assignments
+
+
+def split_essays(
+    documents: Sequence[KnownHumanDocument],
+    *,
+    seed: int = 0,
+    held_out_corpus: str | None = None,
+    held_out_discipline: str | None = None,
+) -> EssaySplits:
+    """Assign prompts, then remove records whose links would cross splits."""
+    rng = Random(seed)
+    documents = sorted(documents, key=essay_key)
+    exclusions: dict[str, dict[str, str]] = {}
+
+    def exclude(key: EssayKey, reason: str) -> None:
+        corpus, essay = key
+        exclusions.setdefault(corpus, {})[essay] = reason
+
+    for document in documents:
+        metadata = document.metadata
+        if metadata["corpus"] == "PERSUADE" and metadata.get("ell_status") is None:
+            exclude(essay_key(document), "unknown-ell-status")
+    eligible = [
+        document for document in documents
+        if essay_key(document)[1] not in exclusions.get(document.metadata["corpus"], {})
+    ]
+    forced_test = {
+        essay_key(document) for document in eligible
+        if document.metadata["role"] == "eval-only"
+        or document.metadata["corpus"] == held_out_corpus
+        or (held_out_discipline is not None and document.metadata["discipline"] == held_out_discipline)
+    }
+    assignments = _prompt_assignments(eligible, forced_test, rng)
+
+    def groups(group_key: Callable[[KnownHumanDocument], Hashable | None]):
+        grouped: dict[Hashable, list[KnownHumanDocument]] = defaultdict(list)
+        for document in eligible:
+            if essay_key(document) in assignments and (key := group_key(document)) is not None:
+                grouped[key].append(document)
+        return grouped.values()
+
+    def discard(document: KnownHumanDocument, reason: str) -> None:
+        key = essay_key(document)
+        exclude(key, reason)
+        del assignments[key]
+
+    def trim_bridges(group: list[KnownHumanDocument], reason: str) -> None:
+        keys = [essay_key(document) for document in group]
+        votes = Counter(assignments[key] for key in keys)
+        if len(votes) <= 1:
+            return
+        split = "test" if forced_test.intersection(keys) else rng.choice(sorted(
+            candidate for candidate, votes_for_split in votes.items()
+            if votes_for_split == max(votes.values())
+        ))
+        for document in group:
+            if assignments[essay_key(document)] != split:
+                discard(document, reason)
+
+    for group in groups(_prompt_text):
+        trim_bridges(group, "bridging-prompt")
+    for group in groups(_writer_key):
+        trim_bridges(group, "bridging-writer")
+    for group in groups(_draft_family):
+        final = max(group, key=lambda document: document.metadata["draft_version"] or 0)
+        if (final.metadata["draft_version"] or 0) > 1:
+            for document in group:
+                if document is not final:
+                    discard(document, "superseded-draft")
+
+    for group in groups(lambda document: document.metadata.get("content_hash")):
+        if len({document.metadata["corpus"] for document in group}) > 1:
+            # Retain an evaluation-only copy first, otherwise prefer ELLIPSE's dedicated L2 cohort.
+            retained = min(group, key=lambda document: (
+                essay_key(document) not in forced_test,
+                document.metadata["role"] != "eval-only",
+                document.metadata["corpus"] != "ELLIPSE",
+                essay_key(document),
+            ))
+            for document in group:
+                if document is not retained:
+                    reason = (
+                        "duplicate" if assignments[essay_key(document)] == assignments[essay_key(retained)]
+                        else "bridging-duplicate"
+                    )
+                    discard(document, reason)
+        else:
+            trim_bridges(group, "bridging-duplicate")
+
+    counts: dict[str, Counter[Split]] = {document.metadata["corpus"]: Counter() for document in documents}
+    for (corpus, _), split in assignments.items():
+        counts[corpus][split] += 1
+    proportions = {
+        corpus: {split: count[split] / count.total() if count else 0.0 for split in SPLITS}
+        for corpus, count in counts.items()
+    }
+    return EssaySplits(assignments, exclusions, proportions)

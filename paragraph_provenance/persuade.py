@@ -27,8 +27,9 @@ def read_persuade(root: Path = RAW_CORPORA / "persuade") -> Iterator[KnownHumanD
 
 def _read_essays(file: TextIO, seen: set[str]) -> Iterator[KnownHumanDocument]:
     for row in csv.DictReader(file):
-        essay_id = row["essay_id"]
-        # Each discourse annotation repeats the full essay and its metadata.
+        # The competition ID distinguishes essays that share a raw essay_id.
+        essay_id = row["essay_id_comp"]
+        # Discourse rows repeat essay IDs. Keep the first occurrence in source order.
         if essay_id in seen:
             continue
         seen.add(essay_id)

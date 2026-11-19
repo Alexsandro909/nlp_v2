@@ -24,7 +24,7 @@ ICNALE is `eval-only`, with its country and native-control groups preserved. PER
 ## Reader metadata
 
 - IDs are scoped to their corpus. `None` marks unavailable metadata. ELLIPSE has no writer ID and provides prompt titles. PELIC retains the question ID even when the prompt stem is missing, and exposes the integer `draft_version`.
-- PERSUADE uses the essay ID as a writer proxy (`writer_id_is_assumed=True`). ELL=Yes is `train` to include more learner writing. Blank or whitespace-only status is `eval-only` for separate evaluation with unknown ELL status. ELL=No is `native-control`, labelled `non-ELL` in `native_control_group`.
+- PERSUADE uses `essay_id_comp` as the essay ID and as a writer proxy (`writer_id_is_assumed=True`). The raw `essay_id` column has collisions across distinct competition records. ELL=Yes is `train` to include more learner writing. Blank or whitespace-only status is `eval-only` for separate evaluation with unknown ELL status. ELL=No is `native-control`, labelled `non-ELL` in `native_control_group`.
 - ICNALE uses the same country/group and participant number as the writer ID across both prompts. The native-control cohort has English as L1 and keeps its `XX_1`, `XX_2`, or `XX_3` subgroup. Its country is unavailable in the essay archive. The entire reader is `eval-only`.
 - ELLIPSE and PERSUADE use the documented collection periods for the specific releases. ICNALE v2.6 contains the original 2007–2013 collection with later corrections. PELIC validates each row's semester. [Feedback Prize collection notes](https://the-learning-agency-lab.com/the-feedback-prize-overview/) · [PERSUADE 2.0 release](https://github.com/scrosseye/persuade_corpus_2.0) · [ICNALE release history](https://language.sakura.ne.jp/icnale/modules.html)
 
@@ -34,4 +34,4 @@ ICNALE is `eval-only`, with its country and native-control groups preserved. PER
 | --- | ---: | ---: |
 | PELIC | 46,204 | 113,592 |
 | ELLIPSE | 6,482 | 35,737 |
-| PERSUADE 2.0 | 25,994 | 140,947 |
+| PERSUADE 2.0 | 25,996 | 140,959 |

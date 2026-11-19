@@ -1,4 +1,5 @@
-﻿import csv
+import csv
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,16 +76,16 @@ class CorpusReaderTests(unittest.TestCase):
     def test_persuade_collapses_discourse_rows_and_preserves_ell_status(self):
         from paragraph_provenance.persuade import read_persuade
 
-        header = ["essay_id", "full_text", "discourse_id", "task", "prompt_name",
+        header = ["essay_id", "essay_id_comp", "full_text", "discourse_id", "task", "prompt_name",
                   "assignment", "ell_status"]
         csv_file(self.root / "persuade_corpus_2.0_train.csv", header, [
-            ["P1", ESSAY, "D1", "Independent", "Community", "Should we volunteer?", "No"],
-            ["P2", ESSAY, "D2", "Independent", "Community", "Should we volunteer?", "Yes"],
-            ["P1", ESSAY, "D3", "Independent", "Community", "Should we volunteer?", "No"],
+            ["raw1", "P1", ESSAY, "D1", "Independent", "Community", "Should we volunteer?", "No"],
+            ["raw2", "P2", ESSAY, "D2", "Independent", "Community", "Should we volunteer?", "Yes"],
+            ["raw1", "P1", ESSAY, "D3", "Independent", "Community", "Should we volunteer?", "No"],
         ])
         zip_member(
             self.root / "persuade_corpus_2.0_test.zip", "persuade_corpus_2.0_test.csv",
-            f"{','.join(header)}\nP3,{ESSAY},D4,Independent,Community,Should we volunteer?, \n",
+            f"{','.join(header)}\nraw1,P3,{ESSAY},D4,Independent,Community,Should we volunteer?, \n",
         )
         documents = self.assert_build_accepts(
             read_persuade(self.root), {("PERSUADE", "P1"), ("PERSUADE", "P2"), ("PERSUADE", "P3")}
@@ -135,6 +136,18 @@ class CorpusReaderTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "pre-November-2022"):
             list(read_icnale(self.root))
+
+    def test_icnale_decrypts_the_archive_with_the_runtime_password(self):
+        from paragraph_provenance.icnale import read_icnale
+
+        fixture = Path(__file__).parent / "fixtures" / "ICNALE_WE_2.6.zip"
+        shutil.copyfile(fixture, self.root / fixture.name)
+        with patch.dict("os.environ", {"ICNALE_ZIP_PASSWORD": "wrong"}):
+            with self.assertRaisesRegex(ValueError, "ICNALE_ZIP_PASSWORD could not decrypt"):
+                list(read_icnale(self.root))
+        with patch.dict("os.environ", {"ICNALE_ZIP_PASSWORD": "fixture"}):
+            documents = list(read_icnale(self.root))
+        self.assertEqual([doc.text for doc in documents], [ESSAY])
 
     def test_pelic_preserves_drafts_with_missing_prompt_stems(self):
         from paragraph_provenance.pelic import read_pelic

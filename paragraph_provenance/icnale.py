@@ -37,10 +37,12 @@ def read_icnale(root: Path = RAW_CORPORA / "icnale") -> Iterator[KnownHumanDocum
         for member in members:
             essay_id = PurePosixPath(member).stem
             match = _ESSAY_ID.fullmatch(essay_id)
-            if match is None or ((match[1] == "ENS") != match[4].startswith("XX_")):
+            if match is None:
                 raise ValueError(f"ICNALE member {member!r} lacks a verified pre-November-2022 essay ID.")
             group, prompt_id, writer_number, classification = match.groups()
             native = group == "ENS"
+            if native != classification.startswith("XX_"):
+                raise ValueError(f"ICNALE member {member!r} has an inconsistent native-control group.")
             try:
                 text = archive.read(member, pwd=password.encode()).decode("utf-8-sig")
             except RuntimeError as error:

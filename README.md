@@ -59,10 +59,12 @@ inputs reloads this file. Changed corpus content or build settings require a
 new output directory.
 
 The builder assigns whole prompts per corpus with a seeded 70/15/15 target
-by essay count. It excludes essays that would otherwise link splits through
-writers, shared prompt text, or content hashes. For a versioned PELIC writer
-and prompt with evidence of revision (a version greater than 1), it keeps the
-highest version, breaking ties by essay ID. It keeps one copy of a cross-corpus
+by essay count. For PELIC, it collapses prompt aliases and fills the targets
+in order of each group's predominant semester, using the seed to order
+groups within a semester. It selects the highest version for each revised
+writer and canonical prompt pair before pruning bridges, breaking ties by
+essay ID. It excludes essays that would otherwise link splits through
+writers, shared prompt text, or content hashes. It keeps one copy of a cross-corpus
 content hash, preferring evaluation-only or explicitly held-out records first
 and then ELLIPSE for its dedicated L2 cohort. PERSUADE records with unknown ELL
 status are excluded during the build. ICNALE remains evaluation-only.
@@ -74,20 +76,29 @@ These counts and proportions are measured before segmentation and generation
 rejection.
 
 Select `eval-only`, `unseen-corpus`, `unseen-discipline`, or `unseen-model` in
-`eval_sets`. These named slices are subsets of `test`. Set
-`DatasetConfig.held_out_corpus` and `held_out_discipline` to reserve a full
-corpus or a labelled discipline for testing. Both default to `None` so the
-pilot keeps all eligible corpora available and can use readers that lack
-discipline labels. The model slice samples up to 33 ordinary test triplets
-before generation rejection. `BatchGenerator` uses its held-out models for
-those requests.
+`eval_sets`. These slices contain assessed Paragraphs from `test`.
+Evaluation-only input produces the `eval-only` slice. Set
+`DatasetConfig.held_out_corpus` or `held_out_discipline` to reserve a whole
+corpus or labelled discipline. An essay can belong to both slices. The
+built-in readers supply no discipline labels, so `unseen-discipline`
+requires labelled input, such as BAWE.
+
+Set `held_out_model_triplets` to a positive number to sample up to that many
+ordinary test triplets before generation rejection. The slice includes the
+Human reference Paragraph and both held-out model counterparts for each
+complete triplet. The builder omits unrequested holdouts and fails if a
+requested holdout has no assessed Paragraphs.
 
 The Writing-context ID and Matched triplet ID are both
 `<corpus>:<essay_id>:<position>`, where `position` is the zero-based block
-position in the Document. A generation request appends the AI Source, as in
-`PELIC:1:0:Claude` for the Claude counterpart of triplet `PELIC:1:0`.
-Paragraph IDs append the Source in the same way, including `:Human` for the
-original Paragraph.
+position in the Document. Paragraph IDs append the Source, as in
+`PELIC:1:0:Claude` or `PELIC:1:0:Human`. Generation request IDs append a
+16-character hash to the AI Paragraph ID. The hash covers the model, Prompt
+style, temperature, normalized Writing context, target length, and effective
+Batch provider payload. A matching request can resume or reuse its stored
+outcome across output directories. Changed requests incur new spend under
+the same cap. The Batch ledger also matches older unhashed entries when
+their settings and provider payload agree.
 
 A `GenerationFailure` means the Generator could not produce text. The build
 raises an error listing the failed request IDs and leaves the output directory
@@ -118,7 +129,7 @@ Standalone callers can call `generator.assign(request)` before `estimate_cost`
 or `generate`. Use `assign(request, held_out=True)` for evaluation-only models.
 
 Model, Prompt style, L2 persona and temperature assignments are reproducible
-per request ID and seed. The L2 persona samples a representative first
+per Writing context, AI Source and seed. The L2 persona samples a representative first
 language from one of the ten [ICNALE writing settings](https://language.sakura.ne.jp/icnale/).
 The generation manifest records each model and Prompt style. The per-model
 capability in `generation_config.py` controls whether the SDK sends the sampled

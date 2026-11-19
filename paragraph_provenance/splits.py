@@ -12,6 +12,7 @@ type EvalSlice = Literal["eval-only", "unseen-discipline", "unseen-corpus", "uns
 type EvalSet = Split | EvalSlice
 type EssayKey = tuple[str, str]
 SPLITS: tuple[Split, ...] = ("train", "validation", "test")
+SEMESTERS = {"spring": 0, "summer": 1, "fall": 2}
 
 
 def essay_key(document: KnownHumanDocument) -> EssayKey:
@@ -48,11 +49,11 @@ def _writer_key(document: KnownHumanDocument) -> tuple[str, str] | None:
     return (document.metadata["corpus"], writer) if writer else None
 
 
-def _draft_family(document: KnownHumanDocument) -> Hashable | None:
+def _draft_family(document: KnownHumanDocument, canonical_prompt: EssayKey) -> Hashable | None:
     writer = _writer_key(document)
     prompt = _prompt_key(document)
     if writer and prompt[0] != "essay" and document.metadata.get("draft_version") is not None:
-        return writer, prompt
+        return writer, canonical_prompt
     return None
 
 
@@ -81,25 +82,42 @@ def _prompt_groups(documents: Sequence[KnownHumanDocument]) -> Iterable[list[Kno
     return grouped.values()
 
 
+def _predominant_semester(bucket: Sequence[KnownHumanDocument]) -> tuple[str, int]:
+    periods = Counter(document.metadata["collection_period"] for document in bucket)
+    period = periods.most_common(1)[0][0]
+    year, _, term = period.partition("_")
+    return year, SEMESTERS.get(term, 0)
+
+
 def _prompt_assignments(
     documents: Sequence[KnownHumanDocument], forced_test: set[EssayKey], rng: Random,
+    canonical_prompts: dict[EssayKey, EssayKey],
 ) -> dict[EssayKey, Split]:
     by_corpus = defaultdict(list)
     for document in documents:
         by_corpus[document.metadata["corpus"]].append(document)
 
     assignments: dict[EssayKey, Split] = {}
-    for corpus_documents in by_corpus.values():
+    for corpus, corpus_documents in by_corpus.items():
         prompts = defaultdict(list)
         for document in corpus_documents:
-            prompts[_prompt_key(document)].append(essay_key(document))
+            key = canonical_prompts[essay_key(document)] if corpus == "PELIC" else _prompt_key(document)
+            prompts[key].append(document)
         buckets = list(prompts.values())
         rng.shuffle(buckets)
-        buckets.sort(key=len, reverse=True)
+        semester_order = corpus == "PELIC" and any(
+            document.metadata["collection_period"].partition("_")[2] in SEMESTERS
+            for document in corpus_documents
+        )
+        if semester_order:
+            buckets.sort(key=_predominant_semester)
+        else:
+            buckets.sort(key=len, reverse=True)
         targets = dict(zip(SPLITS, (len(corpus_documents) * share for share in (0.7, 0.15, 0.15))))
         counts: Counter[Split] = Counter()
         open_buckets = []
-        for bucket in buckets:
+        for documents_in_bucket in buckets:
+            bucket = [essay_key(document) for document in documents_in_bucket]
             if forced_test.intersection(bucket):
                 assignments.update(dict.fromkeys(bucket, "test"))
                 counts["test"] += len(bucket)
@@ -111,7 +129,10 @@ def _prompt_assignments(
         for index, bucket in enumerate(open_buckets):
             empty = [split for split in active_splits if counts[split] == 0]
             choices = empty if len(open_buckets) - index <= len(empty) else active_splits
-            split = max(choices, key=lambda candidate: targets[candidate] - counts[candidate])
+            if semester_order:
+                split = next((s for s in choices if counts[s] < targets[s]), choices[-1])
+            else:
+                split = max(choices, key=lambda candidate: targets[candidate] - counts[candidate])
             assignments.update(dict.fromkeys(bucket, split))
             counts[split] += len(bucket)
     return assignments
@@ -154,7 +175,12 @@ def split_essays(
         if slices:
             holdouts[essay_key(document)] = tuple(slices)
     forced_test = set(holdouts)
-    assignments = _prompt_assignments(eligible, forced_test, rng)
+    prompt_groups = list(_prompt_groups(eligible))
+    canonical_prompts = {
+        essay_key(document): essay_key(group[0])
+        for group in prompt_groups for document in group
+    }
+    assignments = _prompt_assignments(eligible, forced_test, rng, canonical_prompts)
 
     def groups(group_key: Callable[[KnownHumanDocument], Hashable | None]):
         grouped: dict[Hashable, list[KnownHumanDocument]] = defaultdict(list)
@@ -181,16 +207,17 @@ def split_essays(
             if assignments[essay_key(document)] != split:
                 discard(document, reason)
 
-    for group in _prompt_groups(eligible):
-        trim_bridges(group, "bridging-prompt")
-    for group in groups(_writer_key):
-        trim_bridges(group, "bridging-writer")
-    for group in groups(_draft_family):
+    for group in groups(lambda document: _draft_family(document, canonical_prompts[essay_key(document)])):
         final = max(group, key=lambda document: document.metadata["draft_version"] or 0)
         if (final.metadata["draft_version"] or 0) > 1:
             for document in group:
                 if document is not final:
                     discard(document, "superseded-draft")
+    for group in prompt_groups:
+        trim_bridges([document for document in group if essay_key(document) in assignments],
+                     "bridging-prompt")
+    for group in groups(_writer_key):
+        trim_bridges(group, "bridging-writer")
 
     for group in groups(lambda document: document.metadata.get("content_hash")):
         if len({document.metadata["corpus"] for document in group}) > 1:

@@ -1,6 +1,7 @@
 ﻿import tempfile
 import unittest
 from pathlib import Path
+from dataclasses import replace
 
 from paragraph_provenance.assessment import DecisionSettings
 from paragraph_provenance.corpus import DocumentMetadata, KnownHumanDocument, document_content_hash
@@ -41,6 +42,7 @@ class GroupedSplitsTests(unittest.TestCase):
         documents = [
             essay("PELIC", "first", "one", writer="reviser", version=1),
             essay("PELIC", "final", "one", writer="reviser", version=2),
+            essay("PELIC", "retained", "one", writer="reviser"),
             essay("PELIC", "bridge", "two", writer="reviser"),
             essay("PELIC", "independent", "two"),
             essay("PELIC", "third", "three"),
@@ -55,7 +57,7 @@ class GroupedSplitsTests(unittest.TestCase):
         self.assertEqual(dataset.split_exclusions["PERSUADE"]["unknown"], "unknown-ell-status")
         self.assertEqual(
             {row["metadata"]["essay_id"] for row in dataset.paragraphs},
-            {"final", "independent", "third", "eval"},
+            {"final", "retained", "independent", "third", "eval"},
         )
         for split in ("train", "validation"):
             self.assertNotIn("ICNALE", {row["metadata"]["corpus"] for row in dataset.paragraphs_for(split)})
@@ -74,7 +76,8 @@ class GroupedSplitsTests(unittest.TestCase):
             essay("Extra", "held", "eight"),
         ]
         with tempfile.TemporaryDirectory() as root:
-            config = DatasetConfig(Path(root), held_out_corpus="Extra", held_out_discipline="history")
+            config = DatasetConfig(Path(root), held_out_corpus="Extra",
+                                   held_out_discipline="history", held_out_model_triplets=33)
             dataset = build_dataset([documents], FixtureGenerator(), config)
             self.assertEqual(build_dataset([reversed(documents)], ScriptedGenerator({}), config), dataset)
             with self.assertRaisesRegex(ValueError, "Dataset inputs changed"):
@@ -95,12 +98,13 @@ class GroupedSplitsTests(unittest.TestCase):
         self.assertTrue(set(dataset.test_slices["unseen-model"]).issubset(
             {row["paragraph_id"] for row in dataset.paragraphs_for("test")}
         ))
-        model_ids = {row["paragraph_id"] for row in unseen_models}
+        model_contexts = {row["triplet_id"] for row in unseen_models}
         held_out_models = {entry["model"] for entry in dataset.generation_manifest
-                           if entry["request_id"] in model_ids}
+                           if entry["writing_context_id"] in model_contexts}
         self.assertEqual(held_out_models, {"scripted-claude-held-out", "scripted-chatgpt-held-out"})
         self.assertTrue(held_out_models.isdisjoint(
-            entry["model"] for entry in dataset.generation_manifest if entry["request_id"] not in model_ids
+            entry["model"] for entry in dataset.generation_manifest
+            if entry["writing_context_id"] not in model_contexts
         ))
         scorer = StubScorer({row["text"]: ParagraphScore(0.1, 0.5) for row in dataset.paragraphs})
         report = evaluate(scorer, dataset, (*expected, "unseen-model"), DecisionSettings())
@@ -148,3 +152,48 @@ class GroupedSplitsTests(unittest.TestCase):
         })
         self.assertEqual({row["metadata"]["essay_id"] for row in dataset.paragraphs_for("unseen-corpus")},
                          {"held"})
+
+    def test_final_draft_wins_across_prompts_with_the_same_canonical_key(self):
+        documents = [
+            essay("PELIC", "draft", "one", writer="writer", version=1, prompt_text="An assignment"),
+            essay("PELIC", "final", "two", writer="writer", version=2, prompt_text="an ASSIGNMENT"),
+            essay("PELIC", "other", "three"),
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            dataset = build_dataset([documents], FixtureGenerator(), DatasetConfig(Path(root)))
+        self.assertEqual(dataset.split_exclusions["PELIC"], {"draft": "superseded-draft"})
+        self.assertIn("final", {row["metadata"]["essay_id"] for row in dataset.paragraphs})
+
+    def test_pelic_fills_split_targets_in_semester_order(self):
+        periods = ("2010_spring",) * 4 + ("2010_summer",) * 4 + ("2010_fall", "2011_spring")
+        documents = []
+        for index, period in enumerate(periods):
+            document = essay("PELIC", str(index), str(index))
+            documents.append(replace(document, metadata=document.metadata | {"collection_period": period}))
+        with tempfile.TemporaryDirectory() as root:
+            dataset = build_dataset([documents], FixtureGenerator(), DatasetConfig(Path(root)))
+        self.assertEqual(dataset.split_counts["PELIC"], {"train": 7, "validation": 2, "test": 1})
+        self.assertEqual({row["metadata"]["collection_period"] for row in dataset.paragraphs_for("test")},
+                         {"2011_spring"})
+
+    def test_explicit_holdout_must_have_assessed_rows_after_rejection(self):
+        class RejectingGenerator(FixtureGenerator):
+            def generate(self, requests):
+                return {request.request_id: GeneratedText("Too short.", "2026-01-01")
+                        for request in requests}
+
+        with tempfile.TemporaryDirectory() as root:
+            config = DatasetConfig(Path(root) / "freeze")
+            docs = [essay("Extra", "held", "one", discipline="history")]
+            for field, value, name in (
+                ("held_out_corpus", "Extra", "unseen-corpus"),
+                ("held_out_discipline", "history", "unseen-discipline"),
+            ):
+                with self.subTest(name=name):
+                    with self.assertRaisesRegex(ValueError, f"Requested {name} holdout"):
+                        build_dataset([docs], RejectingGenerator(), replace(config, **{field: value}))
+                    self.assertFalse((config.output_dir / "dataset.json").exists())
+            with self.assertRaisesRegex(ValueError, "Requested unseen-model holdout"):
+                build_dataset([docs], FixtureGenerator(), replace(config, held_out_model_triplets=1))
+            dataset = build_dataset([docs], FixtureGenerator(), config)
+            self.assertEqual(dataset.test_slices, {})

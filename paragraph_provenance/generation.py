@@ -29,6 +29,14 @@ class GenerationRequest:
     temperature: Temperature
     request_id: str
 
+    @property
+    def base_request_id(self) -> str:
+        stem = f"{self.writing_context.context_id}:{self.source}"
+        prefix, _, digest = self.request_id.rpartition(":")
+        if prefix == stem and len(digest) == 16 and all(c in "0123456789abcdef" for c in digest):
+            return stem
+        return self.request_id
+
 
 @dataclass(frozen=True)
 class GeneratedText:

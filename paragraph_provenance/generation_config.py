@@ -99,7 +99,7 @@ class GenerationConfig:
         )
 
     def prompt(self, request: GenerationRequest) -> str:
-        rng = random.Random(f"{self.seed}:{request.request_id}:L1")
+        rng = random.Random(f"{self.seed}:{request.base_request_id}:L1")
         _, first_language = rng.choice(ICNALE_LANGUAGES)
         directions = {
             "plain": "Write the next paragraph of the assignment.",

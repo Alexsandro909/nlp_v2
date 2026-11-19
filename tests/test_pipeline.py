@@ -92,7 +92,7 @@ class WalkingSkeletonTests(unittest.TestCase):
         for request_id, (text, _) in examples.items():
             self.generator.outputs[request_id] = GeneratedText(text, "2026-01-01")
         dataset = build_dataset(self.corpora, self.generator, self.config)
-        rejected = {e["request_id"]: e["reason"] for e in dataset.rejection_audit}
+        rejected = {f'{e["writing_context_id"]}:{e["source"]}': e["reason"] for e in dataset.rejection_audit}
         self.assertEqual(rejected, {key: value[1] for key, value in examples.items()})
         self.assertEqual(dataset.rejection_counts, {"meta_text": 1, "length": 2, "overlap": 1})
         self.assertEqual(dataset.incomplete_triplet_count, 4)
@@ -102,7 +102,7 @@ class WalkingSkeletonTests(unittest.TestCase):
         })
         self.assertEqual(dataset.incomplete_triplet_ids,
                          ("PELIC:1:0", "PELIC:1:1", "PELIC:2:0", "PELIC:2:1"))
-        manifest = {e["request_id"]: e for e in dataset.generation_manifest}
+        manifest = {f'{e["writing_context_id"]}:{e["source"]}': e for e in dataset.generation_manifest}
         for request_id, (_, reason) in examples.items():
             self.assertFalse(manifest[request_id]["accepted"])
             self.assertEqual(manifest[request_id]["reason"], reason)
@@ -134,7 +134,8 @@ class WalkingSkeletonTests(unittest.TestCase):
                 config = replace(self.config, output_dir=self.config.output_dir / str(index), length_tolerance=1)
                 self.generator.outputs["PELIC:1:0:Claude"] = GeneratedText(text, "2026-01-01")
                 dataset = build_dataset(self.corpora, self.generator, config)
-                entry = next(e for e in dataset.generation_manifest if e["request_id"] == "PELIC:1:0:Claude")
+                entry = next(e for e in dataset.generation_manifest
+                             if e["writing_context_id"] == "PELIC:1:0" and e["source"] == "Claude")
                 self.assertEqual(entry["reason"], expected)
 
         doc = replace(self.corpora[0][0], text="Two words.")
@@ -179,9 +180,12 @@ class WalkingSkeletonTests(unittest.TestCase):
         request_id = "PELIC:1:0:Claude"
         invalid_outputs = self.generator.outputs | {request_id: None}
         generator = Mock(spec=Generator)
-        for result, message in ((None, "must return a mapping"), (invalid_outputs, request_id)):
+        for invalid, message in ((False, "must return a mapping"), (True, request_id)):
             with self.subTest(message=message):
-                generator.generate.return_value = result
+                generator.generate.side_effect = (
+                    lambda requests: {request.request_id: invalid_outputs[request.request_id.rsplit(":", 1)[0]]
+                                      for request in requests}
+                ) if invalid else lambda requests: None
                 with self.assertRaisesRegex(TypeError, message):
                     build_dataset(self.corpora, generator, self.config)
 

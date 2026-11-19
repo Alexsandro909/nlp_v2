@@ -87,7 +87,7 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
     gate = PilotGateConfig()
     settings = DecisionSettings()
     sets = [
-        name for name in ("train", "validation")
+        name for name in ("train", "validation", *getattr(dataset, "test_slices", {}))
         if dataset.paragraphs_for(name)
     ]
     eval_sets = tuple(dict.fromkeys([*sets, gate.evaluation_set, *(args.eval_set or ())]))
@@ -100,6 +100,7 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
         "dataset_hash": dataset.input_hash,
         "decision_settings": asdict(settings),
         "gate_config": asdict(gate),
+        "sampling": {"seed": args.seed, "target_candidate_triplets": args.target_triplets},
     }
     with (args.output_dir / "models.pkl").open("wb") as file:
         pickle.dump({**metadata, "scorers": {**confounds, "tfidf": tfidf}}, file)

@@ -1,4 +1,5 @@
 import csv
+import json
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -49,7 +50,6 @@ class PilotCommandTests(unittest.TestCase):
             self.assertTrue((output / "dataset.json").is_file())
             self.assertTrue((output / "models.pkl").is_file())
 
-            import json
             report = json.loads(report_json)
             test_metrics = report["evaluation"]["confound_macro_f1"]["test"]
             self.assertEqual(set(test_metrics), {"length", "register_readability", "topic"})

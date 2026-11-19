@@ -6,6 +6,7 @@ from paragraph_provenance.evaluation import evaluate
 from paragraph_provenance.generation import SOURCES
 from paragraph_provenance.pilot_rules import PilotGateConfig
 from paragraph_provenance.scoring import ParagraphScore
+from paragraph_provenance.splits import Split
 from paragraph_provenance.tfidf import train_tfidf
 from tests.support import StubScorer
 
@@ -26,6 +27,18 @@ def human_row(index: int, writer: str, *, native: bool = False) -> ParagraphRow:
     }
 
 
+def frozen(rows: tuple[ParagraphRow, ...], train_count: int = 0) -> FrozenDataset:
+    assignments: dict[str, Split] = {
+        row["paragraph_id"]: "train" if index < train_count else "test"
+        for index, row in enumerate(rows)
+    }
+    return FrozenDataset(
+        input_hash="fixture", paragraphs=rows, generation_manifest=(), rejection_audit=(),
+        split_manifest=assignments, config={}, rejection_counts={},
+        incomplete_triplet_count=0, incomplete_triplet_ids=(),
+    )
+
+
 class EvaluationTests(unittest.TestCase):
     def test_gate_audits_learned_anonymization_and_markup_features(self):
         rows = tuple(
@@ -34,10 +47,7 @@ class EvaluationTests(unittest.TestCase):
             for index in range(2)
             for source, text in zip(SOURCES, ("garden", "Generic_Name", "<em>"), strict=True)
         )
-        dataset = FrozenDataset("fixture", rows, (), (), {
-            row["paragraph_id"]: "train" if row["position"] == 0 and row["paragraph_id"].startswith("0:")
-            else "test" for row in rows
-        })
+        dataset = frozen(rows, train_count=3)
         model = train_tfidf(dataset)
         confounds = dict.fromkeys(("length", "register_readability", "topic"), model)
         report = evaluate(
@@ -56,9 +66,7 @@ class EvaluationTests(unittest.TestCase):
         )
         for index in range(40):
             rows[index]["metadata"]["role"] = "native-control"
-        dataset = FrozenDataset("fixture", rows, (), (), dict.fromkeys(
-            (row["paragraph_id"] for row in rows), "test"
-        ))
+        dataset = frozen(rows)
         scores = dict(zip(SOURCES, (
             ParagraphScore(0, 0.5), ParagraphScore(1, 1), ParagraphScore(1, 0),
         ), strict=True))
@@ -102,9 +110,7 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(report.pilot_gate["iv"].measured["status"], "both-zero")
     def test_writer_trials_and_exact_one_sided_upper_bound(self):
         rows = tuple(human_row(i, str(i % 299)) for i in range(300))
-        dataset = FrozenDataset("fixture", rows, (), (), dict.fromkeys(
-            (row["paragraph_id"] for row in rows), "test"
-        ))
+        dataset = frozen(rows)
         scores = dict.fromkeys((row["text"] for row in rows), ParagraphScore(0, 0.5))
         report = evaluate(StubScorer(scores), dataset, ("test",), DecisionSettings())
         rate = report.false_accusations["test"]["icnale_country"]["JPN"]

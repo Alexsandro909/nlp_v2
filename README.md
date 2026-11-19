@@ -166,8 +166,8 @@ The command freezes the dataset, trains TF-IDF and the length,
 register/readability, and topic baselines, and prints the same JSON it
 saves to gate-report.json. models.pkl contains the local trained scorers,
 dataset hash and settings. Load pickle files only from trusted sources.
-Macro-F1 and the margin over the strongest confound are reported by split.
-Repeat --eval-set NAME to include additional available named slices. The
+Macro-F1 and the margin over the strongest confound are reported by split
+and by available named slice. Repeat --eval-set NAME to require a specific slice. The
 gate uses the held-out test set. A completed report exits successfully
 regardless of the measured result. Read the JSON passed field for the decision.
 

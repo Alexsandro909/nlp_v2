@@ -6,12 +6,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from .corpus import DocumentMetadata, KnownHumanDocument
 from .generation import (
     AI_SOURCES, AISource, GeneratedText, GenerationFailure, GenerationRequest,
-    Generator, PromptStyle, Source, WritingContext,
+    Generator, PromptStyle, Source, Temperature, WritingContext,
 )
 from .splits import Split, split_essays
 from .text import normalize, segment
@@ -33,8 +33,9 @@ class GenerationEntry(TypedDict):
     source: AISource
     model: str
     prompt_style: PromptStyle
-    temperature: float
+    temperature: Temperature
     date: str
+    cost_usd: NotRequired[float | None]
     accepted: bool
     reason: str
 
@@ -69,6 +70,7 @@ class FrozenDataset:
     rejection_counts: dict[str, int]
     incomplete_triplet_count: int
     incomplete_triplet_ids: tuple[str, ...]
+    generation_config: dict[str, Any] | None = None
 
     def paragraphs_for(self, split: Split) -> tuple[ParagraphRow, ...]:
         return tuple(
@@ -91,6 +93,7 @@ class FrozenDataset:
             rejection_counts=payload["rejection_counts"],
             incomplete_triplet_count=payload["incomplete_triplet_count"],
             incomplete_triplet_ids=tuple(payload["incomplete_triplet_ids"]),
+            generation_config=payload.get("generation_config"),
         )
 
 
@@ -172,6 +175,10 @@ def build_dataset(
 
     settings = asdict(config)
     del settings["output_dir"]
+    get_fingerprint = getattr(generator, "fingerprint", None)
+    generation_config = get_fingerprint() if callable(get_fingerprint) else None
+    if generation_config is not None:
+        settings["generation"] = generation_config
     settings = json.loads(json.dumps(settings))
     fingerprint = json.dumps([settings, [asdict(doc) for doc in documents]], sort_keys=True)
     input_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
@@ -182,6 +189,9 @@ def build_dataset(
     if config.incomplete_triplet_rule != "exclude" or not 0 <= config.length_tolerance <= 1 or not 0 <= config.overlap_threshold <= 1 or config.overlap_ngram_size < 1:
         raise ValueError("Invalid rejection configuration.")
     paragraphs, requests = _paragraphs_and_requests(documents, config)
+    prepare_requests = getattr(generator, "prepare_requests", None)
+    if callable(prepare_requests):
+        requests = list(prepare_requests(requests))
     outcomes = _generate(generator, requests)
 
     human = {p["triplet_id"]: p["text"] for p in paragraphs if p["triplet_id"]}
@@ -202,6 +212,7 @@ def build_dataset(
             prompt_style=request.prompt_style,
             temperature=request.temperature,
             date=outcome.date,
+            cost_usd=outcome.cost_usd,
             accepted=reason == "accepted",
             reason=reason,
         ))
@@ -226,6 +237,7 @@ def build_dataset(
         rejection_counts={reason: sum(e["reason"] == reason for e in manifest) for reason in ("meta_text", "length", "overlap")},
         incomplete_triplet_count=sum(len(counterparts.get(t, [])) != len(AI_SOURCES) for t in human),
         incomplete_triplet_ids=tuple(t for t in human if len(counterparts.get(t, [])) != len(AI_SOURCES)),
+        generation_config=generation_config,
         paragraphs=tuple(rows),
         generation_manifest=tuple(manifest),
         rejection_audit=tuple(entry for entry in manifest if not entry["accepted"]),

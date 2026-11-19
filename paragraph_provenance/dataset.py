@@ -3,8 +3,9 @@ import json
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from random import Random
 from tempfile import NamedTemporaryFile
 from typing import Any, NotRequired, TypedDict
 
@@ -58,6 +59,11 @@ class DatasetConfig:
     )
     incomplete_triplet_rule: str = "exclude"
     split_seed: int = 0
+    held_out_corpus: str | None = None
+    held_out_discipline: str | None = None
+    held_out_model_triplets: int = 33
+    held_out_claude_model: str = "scripted-claude-held-out"
+    held_out_chatgpt_model: str = "scripted-chatgpt-held-out"
 
 
 @dataclass(frozen=True)
@@ -178,6 +184,51 @@ def _generate(
     return generated
 
 
+def _prepare_split_requests(
+    generator: Generator, requests: Sequence[GenerationRequest], unseen_model_contexts: set[str],
+    config: DatasetConfig,
+) -> list[GenerationRequest]:
+    prepare = getattr(generator, "prepare_requests", None)
+    assign = getattr(generator, "assign", None)
+    prepared = list(prepare(requests) if callable(prepare) else requests)
+    held_out_models = {"Claude": config.held_out_claude_model, "ChatGPT": config.held_out_chatgpt_model}
+    ordinary_models: set[str] = set()
+    test_models: set[str] = set()
+    for index, request in enumerate(prepared):
+        if request.writing_context.context_id in unseen_model_contexts:
+            held_out = (
+                assign(request, held_out=True) if callable(assign)
+                else replace(request, model=held_out_models[request.source])
+            )
+            prepared[index] = held_out
+            test_models.add(held_out.model)
+        else:
+            ordinary_models.add(request.model)
+    if test_models & ordinary_models:
+        raise ValueError("Held-out models must differ from other generation models.")
+    return prepared
+
+
+def _test_slices(
+    rows: Sequence[ParagraphRow], config: DatasetConfig, unseen_model_contexts: set[str],
+) -> dict[EvalSlice, tuple[str, ...]]:
+    return {
+        "eval-only": tuple(
+            row["paragraph_id"] for row in rows if row["metadata"]["role"] == "eval-only"
+        ),
+        "unseen-corpus": tuple(
+            row["paragraph_id"] for row in rows if row["metadata"]["corpus"] == config.held_out_corpus
+        ),
+        "unseen-discipline": tuple(
+            row["paragraph_id"] for row in rows if config.held_out_discipline is not None
+            and row["metadata"]["discipline"] == config.held_out_discipline
+        ),
+        "unseen-model": tuple(
+            row["paragraph_id"] for row in rows if row["triplet_id"] in unseen_model_contexts
+        ),
+    }
+
+
 def build_dataset(
     corpora: Iterable[Iterable[KnownHumanDocument]], generator: Generator, config: DatasetConfig
 ) -> FrozenDataset:
@@ -202,12 +253,27 @@ def build_dataset(
 
     if config.incomplete_triplet_rule != "exclude" or not 0 <= config.length_tolerance <= 1 or not 0 <= config.overlap_threshold <= 1 or config.overlap_ngram_size < 1:
         raise ValueError("Invalid rejection configuration.")
-    essay_splits = split_essays(documents, seed=config.split_seed)
+    if config.held_out_model_triplets < 0:
+        raise ValueError("Held-out model triplet count must be nonnegative.")
+    essay_splits = split_essays(
+        documents, seed=config.split_seed, held_out_corpus=config.held_out_corpus,
+        held_out_discipline=config.held_out_discipline,
+    )
     retained = [doc for doc in documents if essay_key(doc) in essay_splits.assignments]
     paragraphs, requests = _paragraphs_and_requests(retained, config)
-    prepare_requests = getattr(generator, "prepare_requests", None)
-    if callable(prepare_requests):
-        requests = list(prepare_requests(requests))
+    model_candidates = [
+        row["triplet_id"] for row in paragraphs
+        if row["triplet_id"] is not None
+        and essay_splits.assignments[row["metadata"]["corpus"], row["metadata"]["essay_id"]] == "test"
+        and row["metadata"]["role"] != "eval-only"
+        and row["metadata"]["corpus"] != config.held_out_corpus
+        and (config.held_out_discipline is None
+             or row["metadata"]["discipline"] != config.held_out_discipline)
+    ]
+    unseen_model_contexts = set(Random(config.split_seed).sample(
+        model_candidates, min(config.held_out_model_triplets, len(model_candidates)),
+    ))
+    requests = _prepare_split_requests(generator, requests, unseen_model_contexts, config)
     outcomes = _generate(generator, requests)
 
     human = {p["triplet_id"]: p["text"] for p in paragraphs if p["triplet_id"]}
@@ -265,9 +331,7 @@ def build_dataset(
         split_exclusions=essay_splits.exclusions,
         split_exclusion_counts=essay_splits.exclusion_counts,
         split_proportions=essay_splits.proportions,
-        test_slices={"eval-only": tuple(
-            row["paragraph_id"] for row in rows if row["metadata"]["role"] == "eval-only"
-        )},
+        test_slices=_test_slices(rows, config, unseen_model_contexts),
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:

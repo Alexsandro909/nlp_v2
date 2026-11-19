@@ -49,7 +49,7 @@ def _writer_key(document: KnownHumanDocument) -> tuple[str, str] | None:
 def _draft_family(document: KnownHumanDocument) -> Hashable | None:
     writer = _writer_key(document)
     prompt = _prompt_key(document)
-    if writer and prompt[0] != "essay" and document.metadata["draft_version"] is not None:
+    if writer and prompt[0] != "essay" and document.metadata.get("draft_version") is not None:
         return writer, prompt
     return None
 

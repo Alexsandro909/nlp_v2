@@ -38,7 +38,8 @@ network access or corpus downloads once the environment is synced.
   one ordered `ParagraphScore` per text, with P(AI) and P(Claude | AI).
 - `assessment.assess(document, scorer, settings)` returns a DocumentAssessment.
   `evaluation.evaluate(scorer, frozen_dataset, eval_sets, settings)` returns
-  macro-F1 by requested split. `tfidf.train_tfidf(dataset)` returns a Scorer.
+  macro-F1 by requested split or named test slice. `tfidf.train_tfidf(dataset)`
+  returns a Scorer.
 
 Keep frozen datasets under the ignored `artifacts/` directory. A dataset's
 output directory contains one UTF-8 `dataset.json`, loaded by
@@ -47,6 +48,29 @@ output directory contains one UTF-8 `dataset.json`, loaded by
 audit, and the split manifest keyed by Paragraph ID. A build with matching
 inputs reloads this file. Changed corpus content or build settings require a
 new output directory.
+
+The builder assigns whole prompts per corpus with a seeded 70/15/15 target
+by essay count. It excludes essays that would otherwise link splits through
+writers, shared prompt text, or content hashes. For a versioned PELIC writer
+and prompt with evidence of revision (a version greater than 1), it keeps the
+highest version, breaking ties by essay ID. It keeps one copy of a cross-corpus
+content hash, preferring evaluation-only or explicitly held-out records first
+and then ELLIPSE for its dedicated L2 cohort. PERSUADE records with unknown ELL
+status are excluded during the build. ICNALE remains evaluation-only.
+
+The freeze records excluded essay IDs and reasons in `split_exclusions`,
+counts by corpus and reason in `split_exclusion_counts`, and proportions of
+retained essays per corpus in `split_proportions`. The proportions are measured
+before segmentation and generation rejection.
+
+Select `eval-only`, `unseen-corpus`, `unseen-discipline`, or `unseen-model` in
+`eval_sets`. These named slices are subsets of `test`. Set
+`DatasetConfig.held_out_corpus` and `held_out_discipline` to reserve a full
+corpus or a labelled discipline for testing. Both default to `None` so the
+pilot keeps all eligible corpora available and can use readers that lack
+discipline labels. The model slice samples up to 33 ordinary test triplets
+before generation rejection. `BatchGenerator` uses its held-out models for
+those requests.
 
 The Writing-context ID and Matched triplet ID are both
 `<corpus>:<essay_id>:<position>`, where `position` is the zero-based block

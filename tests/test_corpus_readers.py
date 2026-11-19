@@ -85,9 +85,10 @@ class CorpusReaderTests(unittest.TestCase):
         ])
         archive = "persuade_corpus_2.0_test.zip"
         shutil.copyfile(FIXTURES / archive, self.root / archive)
-        documents = self.assert_build_accepts(
-            read_persuade(self.root), {("PERSUADE", "P1"), ("PERSUADE", "P2"), ("PERSUADE", "P3")}
-        )
+        records = tuple(read_persuade(self.root))
+        documents = {(record.metadata["corpus"], record.metadata["essay_id"]): record.metadata
+                     for record in records}
+        self.assert_build_accepts(records, {("PERSUADE", "P1"), ("PERSUADE", "P2")})
         for essay, status, role in (
             ("P1", "No", "native-control"), ("P2", "Yes", "train"), ("P3", None, "eval-only")
         ):
@@ -215,9 +216,10 @@ class CorpusReaderTests(unittest.TestCase):
                      ["A2", "S1", "Arabic", "2011_fall", "Q1", 3, ESSAY],
                  ])
         csv_file(repo / "corpus_files" / "question.csv", ["question_id", "stem"], [])
-        documents = self.assert_build_accepts(
-            read_pelic(root=self.root), {("PELIC", "A1"), ("PELIC", "A2")}
-        )
+        records = tuple(read_pelic(root=self.root))
+        documents = {(record.metadata["corpus"], record.metadata["essay_id"]): record.metadata
+                     for record in records}
+        self.assert_build_accepts(records, {("PELIC", "A2")})
         for essay, version in (("A1", 1), ("A2", 3)):
             metadata = documents["PELIC", essay]
             self.assertEqual(metadata["writer_id"], "S1")

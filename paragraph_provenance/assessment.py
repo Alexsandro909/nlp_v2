@@ -3,7 +3,7 @@ from typing import Literal
 
 from .generation import AISource, Source
 from .scoring import ParagraphScore, Scorer
-from .text import Block, normalize, segment
+from .text import Block, prepare_blocks
 
 
 DISCLAIMER = (
@@ -43,17 +43,17 @@ def decide(score: ParagraphScore, settings: DecisionSettings) -> tuple[Source, f
 
 def assess(document: str, scorer: Scorer, settings: DecisionSettings) -> DocumentAssessment:
     """Assess the prose Paragraphs in pasted text."""
-    blocks = segment(document)
-    paragraphs = [normalize(block.text) for block in blocks if not block.not_assessed]
-    if not paragraphs:
+    prepared = prepare_blocks(document)
+    if not prepared:
         raise ValueError("The Document contains no prose Paragraphs.")
-    scores = scorer.score(paragraphs)
+    paragraphs = [text for block, text in prepared if not block.not_assessed]
+    scores = scorer.score(paragraphs) if paragraphs else ()
     if len(scores) != len(paragraphs):
         raise ValueError("Scorer must return one score per Paragraph.")
 
     results = []
     ordered_scores = iter(scores)
-    for block in blocks:
+    for block, _ in prepared:
         if block.not_assessed:
             results.append(BlockAssessment(block))
             continue

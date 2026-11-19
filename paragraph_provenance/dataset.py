@@ -15,7 +15,7 @@ from .generation import (
     Generator, PromptStyle, Source, Temperature, WritingContext,
 )
 from .splits import EssayKey, EvalSet, EvalSlice, Split, essay_key, split_essays
-from .text import PREPROCESSING_VERSION, normalize, segment
+from .text import PREPROCESSING_VERSION, has_word, normalize, prepare_blocks
 
 
 class ParagraphRow(TypedDict):
@@ -26,6 +26,7 @@ class ParagraphRow(TypedDict):
     metadata: DocumentMetadata
     position: int
     triplet_id: str | None
+    kind: NotRequired[str]
 
 
 class GenerationEntry(TypedDict):
@@ -128,10 +129,9 @@ def _paragraphs_and_requests(
     models = {"Claude": config.claude_model, "ChatGPT": config.chatgpt_model}
     for doc in documents:
         preceding = []
-        for position, block in enumerate(segment(doc.text)):
+        for position, (block, text) in enumerate(prepare_blocks(doc.text)):
             metadata = doc.metadata
             context_id = f"{metadata['corpus']}:{metadata['essay_id']}:{position}"
-            text = block.text if block.not_assessed else normalize(block.text)
             paragraphs.append(ParagraphRow(
                 paragraph_id=f"{context_id}:Human",
                 text=text,
@@ -140,6 +140,7 @@ def _paragraphs_and_requests(
                 metadata=metadata,
                 position=position,
                 triplet_id=None if block.not_assessed else context_id,
+                kind=block.kind,
             ))
             if block.not_assessed:
                 continue
@@ -242,9 +243,10 @@ def _test_slices(
 
 
 def build_dataset(
-    corpora: Iterable[Iterable[KnownHumanDocument]], generator: Generator, config: DatasetConfig
+    corpora: Iterable[Iterable[KnownHumanDocument]], generator: Generator, config: DatasetConfig,
+    *, required_eval_sets: Sequence[EvalSet] = (),
 ) -> FrozenDataset:
-    """Build or reuse the frozen dataset at config.output_dir."""
+    """Build or reuse a dataset, checking required candidates before generation."""
     documents = sorted((doc for corpus in corpora for doc in corpus), key=essay_key)
     essay_ids = {essay_key(doc) for doc in documents}
     if len(essay_ids) != len(documents):
@@ -264,7 +266,9 @@ def build_dataset(
     input_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
     path = config.output_dir / "dataset.json"
     if path.exists():
-        return _load_matching(config.output_dir, input_hash)
+        dataset = _load_matching(config.output_dir, input_hash)
+        _require_eval_sets(required_eval_sets, {name for name in required_eval_sets if dataset.paragraphs_for(name)})
+        return dataset
 
     if config.incomplete_triplet_rule != "exclude" or not 0 <= config.length_tolerance <= 1 or not 0 <= config.overlap_threshold <= 1 or config.overlap_ngram_size < 1:
         raise ValueError("Invalid rejection configuration.")
@@ -288,6 +292,18 @@ def build_dataset(
     unseen_model_contexts = set(Random(config.split_seed).sample(
         model_candidates, min(model_count, len(model_candidates)),
     ))
+    requested_slices: tuple[tuple[EvalSlice, object], ...] = (
+        ("unseen-corpus", config.held_out_corpus),
+        ("unseen-discipline", config.held_out_discipline),
+        ("unseen-model", model_count),
+    )
+    candidate_sets: set[EvalSet] = set(_test_slices(paragraphs, essay_splits.holdouts, unseen_model_contexts))
+    candidate_sets.update(
+        essay_splits.assignments[row["metadata"]["corpus"], row["metadata"]["essay_id"]]
+        for row in paragraphs if not row["not_assessed"]
+    )
+    _require_eval_sets((*required_eval_sets, *(name for name, enabled in requested_slices if enabled)),
+                       candidate_sets)
     held_out_models: dict[AISource, str] = {
         "Claude": config.held_out_claude_model, "ChatGPT": config.held_out_chatgpt_model,
     }
@@ -333,11 +349,6 @@ def build_dataset(
             rows.append(counterpart)
 
     test_slices = _test_slices(rows, essay_splits.holdouts, unseen_model_contexts)
-    requested_slices = (
-        ("unseen-corpus", config.held_out_corpus),
-        ("unseen-discipline", config.held_out_discipline),
-        ("unseen-model", model_count),
-    )
     for name, requested in requested_slices:
         if requested and name not in test_slices:
             raise ValueError(f"Requested {name} holdout has no complete assessed triplets.")
@@ -371,6 +382,7 @@ def build_dataset(
         split_proportions=essay_splits.proportions,
         test_slices=test_slices,
     )
+    _require_eval_sets(required_eval_sets, {name for name in required_eval_sets if dataset.paragraphs_for(name)})
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
         temporary = Path(file.name)
@@ -387,6 +399,12 @@ def build_dataset(
     return dataset
 
 
+def _require_eval_sets(required: Sequence[EvalSet], available: set[EvalSet]) -> None:
+    for name in required:
+        if name not in available:
+            raise ValueError(f"Requested evaluation set {name!r} has no assessable Paragraphs.")
+
+
 def _load_matching(output_dir: Path, input_hash: str) -> FrozenDataset:
     dataset = FrozenDataset.load(output_dir)
     if dataset.input_hash != input_hash:
@@ -398,7 +416,7 @@ def _rejection_reason(text: str, human: str, target: int, config: DatasetConfig)
     if any(re.search(pattern, text) for pattern in config.meta_text_patterns):
         return "meta_text"
     length = len(text.split())
-    if abs(length - target) > target * config.length_tolerance + 1e-9:
+    if not has_word(text) or abs(length - target) > target * config.length_tolerance + 1e-9:
         return "length"
     generated_words = re.findall(r"\w+", text.casefold())
     original_words = re.findall(r"\w+", human.casefold())

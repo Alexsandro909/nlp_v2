@@ -273,6 +273,33 @@ class WalkingSkeletonTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'inputs changed'):
                 build_dataset(self.corpora, self.generator, self.config)
 
+    def test_blocks_without_normalized_words_are_not_assessed_or_generated(self):
+        from dataclasses import replace
+
+        from paragraph_provenance.assessment import DecisionSettings, assess
+        from paragraph_provenance.scoring import ParagraphScore
+
+        document = "Generic_Name\n!!!\nOur neighbor brought spare nails."
+        human = replace(self.corpora[0][0], text=document)
+        generator = ScriptedGenerator({
+            f"PELIC:1:2:{source}": GeneratedText("They offered to lend a hammer.", "2026-01-01")
+            for source in ("Claude", "ChatGPT")
+        })
+        dataset = build_dataset(((human,),), generator, self.config)
+        ignored = [row for row in dataset.paragraphs if row["not_assessed"]]
+        self.assertEqual([row["kind"] for row in ignored], ["empty-after-normalization"] * 2)
+        self.assertEqual([row["triplet_id"] for row in ignored], [None, None])
+        self.assertEqual(set(generator.requests), set(generator.outputs))
+        self.assertEqual(len(dataset.paragraphs_for("train")), 3)
+
+        scorer = StubScorer({"Our neighbor brought spare nails.": ParagraphScore(0.1, 0.5)})
+        result = assess(document, scorer, DecisionSettings())
+        self.assertEqual([item.block.kind for item in result.blocks[:2]], ["empty-after-normalization"] * 2)
+        self.assertEqual([item.verdict for item in result.blocks], [None, None, "Human"])
+        result = assess("Generic_Name", StubScorer({}), DecisionSettings())
+        self.assertEqual(result.blocks[0].block.kind, "empty-after-normalization")
+        self.assertIsNone(result.blocks[0].verdict)
+
     def test_typography_and_markers_at_assessment(self):
         from paragraph_provenance.assessment import DecisionSettings, assess
         from paragraph_provenance.scoring import ParagraphScore

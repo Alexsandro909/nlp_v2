@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 
 # Increment whenever segmentation or normalization changes.
-PREPROCESSING_VERSION = 4
+PREPROCESSING_VERSION = 5
 
 _CORPUS_MARKER = re.compile(r"<(?:/?quote|R|\?|\*|blank)>")
 _LINK_DEFINITION = re.compile(
@@ -82,3 +82,20 @@ def normalize(text: str) -> str:
     text = re.sub(r"(?m)^\s*(?:#{1,6}\s+|>\s*|[-*+•–—]\s+|\d{1,3}[.)]\s+)+", "", text)
     text = re.sub(r"[*_~`]", "", text)
     return " ".join(text.split())
+
+
+def has_word(text: str) -> bool:
+    """Require at least one alphanumeric character in normalized prose."""
+    return any(char.isalnum() for char in text)
+
+
+def prepare_blocks(document: str) -> tuple[tuple[Block, str], ...]:
+    """Pair blocks with normalized scoring text, retaining the original for display."""
+    prepared = []
+    for block in segment(document):
+        text = block.text if block.not_assessed else normalize(block.text)
+        if not block.not_assessed and not has_word(text):
+            block = Block(block.text, "empty-after-normalization")
+            text = block.text
+        prepared.append((block, text))
+    return tuple(prepared)

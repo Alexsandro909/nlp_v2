@@ -15,6 +15,7 @@ type EvalSlice = Literal["eval-only", "unseen-discipline", "unseen-corpus", "uns
 type EvalSet = Split | EvalSlice
 type EssayKey = tuple[str, str]
 SPLITS: tuple[Split, ...] = ("train", "validation", "test")
+EVAL_SLICES: tuple[EvalSlice, ...] = ("eval-only", "unseen-corpus", "unseen-discipline", "unseen-model")
 SEMESTERS = {"spring": 0, "summer": 1, "fall": 2}
 
 

@@ -82,6 +82,8 @@ class GroupedSplitsTests(unittest.TestCase):
 
         self.assertEqual(set(dataset.split_exclusions["PERSUADE"]), {"copy"})
         self.assertEqual(dataset.split_exclusion_counts["PERSUADE"], {"bridging-duplicate": 1})
+        self.assertEqual(dataset.split_counts["Extra"], {"train": 0, "validation": 0, "test": 1})
+        self.assertEqual(dataset.split_counts["PERSUADE"], {"train": 0, "validation": 0, "test": 0})
         self.assertEqual(dataset.split_proportions["Extra"], {
             "train": 0.0, "validation": 0.0, "test": 1.0,
         })

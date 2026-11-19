@@ -59,9 +59,10 @@ and then ELLIPSE for its dedicated L2 cohort. PERSUADE records with unknown ELL
 status are excluded during the build. ICNALE remains evaluation-only.
 
 The freeze records excluded essay IDs and reasons in `split_exclusions`,
-counts by corpus and reason in `split_exclusion_counts`, and proportions of
-retained essays per corpus in `split_proportions`. The proportions are measured
-before segmentation and generation rejection.
+counts by corpus and reason in `split_exclusion_counts`, and retained essay
+counts and proportions per corpus in `split_counts` and `split_proportions`.
+These counts and proportions are measured before segmentation and generation
+rejection.
 
 Select `eval-only`, `unseen-corpus`, `unseen-discipline`, or `unseen-model` in
 `eval_sets`. These named slices are subsets of `test`. Set

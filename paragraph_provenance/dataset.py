@@ -80,6 +80,7 @@ class FrozenDataset:
     generation_config: dict[str, Any] | None = None
     split_exclusions: dict[str, dict[str, str]] = field(default_factory=dict)
     split_exclusion_counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    split_counts: dict[str, dict[Split, int]] = field(default_factory=dict)
     split_proportions: dict[str, dict[Split, float]] = field(default_factory=dict)
     test_slices: dict[EvalSlice, tuple[str, ...]] = field(default_factory=dict)
 
@@ -113,6 +114,7 @@ class FrozenDataset:
             generation_config=payload.get("generation_config"),
             split_exclusions=payload.get("split_exclusions", {}),
             split_exclusion_counts=payload.get("split_exclusion_counts", {}),
+            split_counts=payload.get("split_counts", {}),
             split_proportions=payload.get("split_proportions", {}),
             test_slices={name: tuple(ids) for name, ids in payload.get("test_slices", {}).items()},
         )
@@ -324,6 +326,7 @@ def build_dataset(
         },
         split_exclusions=essay_splits.exclusions,
         split_exclusion_counts=essay_splits.exclusion_counts,
+        split_counts=essay_splits.counts,
         split_proportions=essay_splits.proportions,
         test_slices=_test_slices(rows, essay_splits.holdouts, unseen_model_contexts),
     )

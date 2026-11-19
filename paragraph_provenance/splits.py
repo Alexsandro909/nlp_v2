@@ -22,6 +22,7 @@ def essay_key(document: KnownHumanDocument) -> EssayKey:
 class EssaySplits:
     assignments: dict[EssayKey, Split]
     exclusions: dict[str, dict[str, str]]
+    counts: dict[str, dict[Split, int]]
     proportions: dict[str, dict[Split, float]]
     holdouts: dict[EssayKey, tuple[EvalSlice, ...]]
 
@@ -225,4 +226,6 @@ def split_essays(
         raise ValueError(f"Held-out corpus {held_out_corpus!r} has no retained essays.")
     if held_out_discipline is not None and "unseen-discipline" not in selected_slices:
         raise ValueError(f"Held-out discipline {held_out_discipline!r} has no retained essays.")
-    return EssaySplits(assignments, exclusions, proportions, retained_holdouts)
+    split_counts = {corpus: {split: count[split] for split in SPLITS}
+                    for corpus, count in counts.items()}
+    return EssaySplits(assignments, exclusions, split_counts, proportions, retained_holdouts)

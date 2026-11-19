@@ -111,6 +111,13 @@ class WalkingSkeletonTests(unittest.TestCase):
     def test_rejection_boundaries_and_short_overlap(self):
         cases = [
             ("Sure! apples pears oranges grapes melon", "meta_text"),
+            ("Sure. apples pears oranges grapes melon", "meta_text"),
+            ("Sure, here is a paragraph about apples.", "meta_text"),
+            ("Sure thing, apples pears oranges grapes melon", "meta_text"),
+            ("Sure, uniforms make school safer.", "accepted"),
+            ("**Here's the next paragraph:** We left.", "meta_text"),
+            ("  > # __Here is the next paragraph:__ We left.", "meta_text"),
+            ("**Sure, uniforms make school safer.", "accepted"),
             ("Certainly, apples pears oranges grapes melon", "meta_text"),
             ("As an AI, apples pears oranges grapes melon", "meta_text"),
             ("Here\u2019s the next paragraph: apples pears oranges grapes melon", "meta_text"),

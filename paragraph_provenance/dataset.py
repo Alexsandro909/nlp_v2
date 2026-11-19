@@ -50,7 +50,7 @@ class DatasetConfig:
     overlap_ngram_size: int = 3
     overlap_threshold: float = 0.8
     meta_text_patterns: tuple[str, ...] = (
-        r"(?i)^\s*(?:sure|certainly)[!,.:]",
+        r"(?i)^\s*(?:sure[!.](?=\s|$)|sure,\s+here\b|sure thing\b|certainly[!,.:])",
         r"(?i)^\s*as an ai\b",
         r"(?i)^\s*here(?:['\u2019]s| is) (?:(?:the|a|your) )?(?:next )?(?:paragraph|continuation)\s*:",
         r"(?is)(?:^|[.!?]\s+|\n\s*)let me know if\b[^\n]*\s*$",
@@ -258,7 +258,8 @@ def _load_matching(output_dir: Path, input_hash: str) -> FrozenDataset:
 
 
 def _rejection_reason(raw: str, text: str, human: str, target: int, config: DatasetConfig) -> str:
-    if any(re.search(pattern, raw) for pattern in config.meta_text_patterns):
+    detection_text = raw.lstrip(" \t\r\n*_#>")
+    if any(re.search(pattern, detection_text) for pattern in config.meta_text_patterns):
         return "meta_text"
     length = len(text.split())
     if abs(length - target) > target * config.length_tolerance + 1e-9:

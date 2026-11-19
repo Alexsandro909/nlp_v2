@@ -65,6 +65,7 @@ def normalize(text: str) -> str:
     text = text.translate(str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"',
                                          "‐": "-", "‑": "-", "‒": "-", "–": "-",
                                          "—": "-", "―": "-", "−": "-"}))
+    text = "".join("-" if unicodedata.category(char) == "Pd" else char for char in text)
     text = re.sub(r"(?m)^\s*(?:#{1,6}\s+|>\s*|[-*+•–—]\s+|\d{1,3}[.)]\s+)", "", text)
     text = re.sub(r"[*_~`]", "", text)
     return " ".join(text.split())

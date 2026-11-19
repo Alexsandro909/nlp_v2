@@ -13,7 +13,7 @@ from .generation import (
     Generator, PromptStyle, Source, WritingContext,
 )
 from .splits import Split, split_essays
-from .text import normalize, segment
+from .text import PREPROCESSING_VERSION, normalize, segment
 
 
 class ParagraphRow(TypedDict):
@@ -151,7 +151,9 @@ def build_dataset(
 
     settings = asdict(config)
     del settings["output_dir"]
-    fingerprint = json.dumps([settings, [asdict(doc) for doc in documents]], sort_keys=True)
+    fingerprint = json.dumps(
+        [PREPROCESSING_VERSION, settings, [asdict(doc) for doc in documents]], sort_keys=True
+    )
     input_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
     path = config.output_dir / "dataset.json"
     if path.exists():

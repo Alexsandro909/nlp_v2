@@ -146,20 +146,47 @@ class WalkingSkeletonTests(unittest.TestCase):
         self.assertLessEqual(report.macro_f1["test"], 1)
 
     def test_blocks_and_normalization_are_shared_with_dataset(self):
-        from dataclasses import replace
         from paragraph_provenance.assessment import DecisionSettings, assess
         from paragraph_provenance.scoring import ParagraphScore
 
-        text = '# Essay\nGeneric_Name said “hello”—today.\n- An item\n> A quotation\nReferences\nSmith, J. (2020). A book.'
-        doc = replace(self.corpora[0][0], text=text)
+        corpus = tuple(read_pelic(Path(__file__).parent / "fixtures" / "pelic_segmentation.csv"))
+        text = corpus[0].text
+        expected = ['said "hello"-today.',
+                    'Yesterday, Alice told me she moved here in 2020.',
+                    '1999. That was the year we moved.']
         self.generator.outputs = {
-            f'PELIC:1:1:{source}': GeneratedText('**said "hello"-today.**', '2026-01-01')
+            f'PELIC:1:{position}:{source}': GeneratedText(output, '2026-01-01')
+            for position, output in ((1, '**said \u201chello\u201d\u2014today.**'),
+                                     (6, expected[1]), (7, expected[2]))
             for source in ('Claude', 'ChatGPT')
         }
-        dataset = build_dataset(((doc,),), self.generator, self.config)
-        result = assess(text, StubScorer({'said "hello"-today.': ParagraphScore(0.1, 0.5)}), DecisionSettings())
+        dataset = build_dataset((corpus,), self.generator, self.config)
+        result = assess(text, StubScorer({value: ParagraphScore(0.1, 0.5) for value in expected}), DecisionSettings())
         humans = [row for row in dataset.paragraphs if row['source'] == 'Human']
-        self.assertEqual([row['not_assessed'] for row in humans], [True, False, True, True, True, True])
-        self.assertEqual([block.block.not_assessed for block in result.blocks], [row['not_assessed'] for row in humans])
+        self.assertEqual([block.block.kind for block in result.blocks],
+                         ['heading', 'paragraph', 'bullet item', 'block quote', 'heading',
+                          'reference entry', 'paragraph', 'paragraph'])
+        self.assertEqual([block.block.not_assessed for block in result.blocks],
+                         [row['not_assessed'] for row in humans])
         self.assertEqual([block.verdict for block in result.blocks if block.block.not_assessed], [None] * 5)
-        self.assertEqual({row['text'] for row in dataset.paragraphs if not row['not_assessed']}, {'said "hello"-today.'})
+        for split in ('train', 'validation', 'test'):
+            self.assertTrue(all(not row['not_assessed'] for row in dataset.paragraphs_for(split)))
+        for position, value in zip((1, 6, 7), expected):
+            rows = [row for row in dataset.paragraphs if row['position'] == position]
+            self.assertEqual({row['source'] for row in rows}, {'Human', 'Claude', 'ChatGPT'})
+            self.assertEqual({row['text'] for row in rows}, {value})
+
+    def test_preprocessing_version_invalidates_freeze(self):
+        build_dataset(self.corpora, self.generator, self.config)
+        with unittest.mock.patch('paragraph_provenance.dataset.PREPROCESSING_VERSION', -1):
+            with self.assertRaisesRegex(ValueError, 'inputs changed'):
+                build_dataset(self.corpora, self.generator, self.config)
+
+    def test_typography_and_markers_at_assessment(self):
+        from paragraph_provenance.assessment import DecisionSettings, assess
+        from paragraph_provenance.scoring import ParagraphScore
+
+        expected = 'A-B-C-D-E-F-G link.'
+        text = 'A\u2010B\u2011C\u2013D\u2014E\u2212F-G [link](https://example.com/a_(b)).'
+        result = assess(text, StubScorer({expected: ParagraphScore(0.1, 0.5)}), DecisionSettings())
+        self.assertEqual(result.blocks[0].verdict, 'Human')

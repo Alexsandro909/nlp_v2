@@ -12,6 +12,14 @@ uv run python -m unittest discover -s tests -v
 The tests use synthetic fixtures and injected doubles. Running them needs no
 network access or corpus downloads once the environment is synced.
 
+The normalizer removes corpus placeholders including `Generic_*`, `ANON_*`,
+`STUDENT_*`, uppercase `*_NAME` (such as `PROPER_NAME`, `LOCATION_NAME`, and
+`TEACHER_NAME`), `@PERSON`/`@CAPS1`-style markers, angle-bracket tags such as
+`<quote>`, `<R>`, and `<?>`, and bracketed anonymization markers. These
+patterns include markers observed in a read-only scan of the local raw corpora.
+Increment `PREPROCESSING_VERSION` when changing segmentation or normalization;
+it is included in the frozen dataset fingerprint.
+
 ## Walking skeleton interfaces
 
 - `pelic.read_pelic(compiled_csv, question_csv=None)` yields Known-human

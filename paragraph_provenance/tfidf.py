@@ -9,28 +9,30 @@ from .assessment import DecisionSettings
 from .dataset import FrozenDataset
 from .evaluation import evaluate
 from .generation import SOURCES
-from .scoring import ParagraphScore, Scorer
+from .scoring import ParagraphScore, source_scores
+from .tfidf_features import TfidfFeature, tokenize
 
 
 @dataclass(frozen=True)
-class _TfidfScorer:
+class TfidfScorer:
     pipeline: Pipeline
 
     def score(self, paragraphs: Sequence[str]) -> Sequence[ParagraphScore]:
         if not paragraphs:
             return ()
-        classes = list(self.pipeline.classes_)
-        claude = classes.index("Claude")
-        chatgpt = classes.index("ChatGPT")
-        scores = []
-        for probabilities in self.pipeline.predict_proba(paragraphs):
-            p_claude = float(probabilities[claude])
-            p_ai = p_claude + float(probabilities[chatgpt])
-            scores.append(ParagraphScore(p_ai, p_claude / p_ai if p_ai else 0.5))
-        return scores
+        return source_scores(self.pipeline.classes_, self.pipeline.predict_proba(paragraphs))
+
+    def top_features(self, count: int) -> tuple[TfidfFeature, ...]:
+        vectorizer, model = self.pipeline.steps
+        terms = vectorizer[1].get_feature_names_out()
+        features = []
+        for source, coefficients in zip(model[1].classes_, model[1].coef_, strict=True):
+            ranked = sorted(zip(terms, coefficients, strict=True), key=lambda item: (-abs(item[1]), item[0]))
+            features.extend(TfidfFeature(str(source), token, float(weight)) for token, weight in ranked[:count])
+        return tuple(features)
 
 
-def train_tfidf(dataset: FrozenDataset) -> Scorer:
+def train_tfidf(dataset: FrozenDataset) -> TfidfScorer:
     """Fit on train and select regularization by validation macro-F1."""
     train = dataset.paragraphs_for("train")
     texts = [row["text"] for row in train]
@@ -43,11 +45,11 @@ def train_tfidf(dataset: FrozenDataset) -> Scorer:
     best_f1 = -1.0
     for strength in (1.0, 0.1, 10.0) if has_validation else (1.0,):
         pipeline = make_pipeline(
-            TfidfVectorizer(token_pattern=r"(?u)\b\w+\b"),
+            TfidfVectorizer(tokenizer=tokenize, token_pattern=None),
             LogisticRegression(C=strength, max_iter=1000),
         )
         pipeline.fit(texts, sources)
-        scorer = _TfidfScorer(pipeline)
+        scorer = TfidfScorer(pipeline)
         if not has_validation:
             return scorer
         f1 = evaluate(scorer, dataset, ("validation",), DecisionSettings()).macro_f1["validation"]

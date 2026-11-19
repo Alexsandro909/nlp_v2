@@ -3,7 +3,10 @@ import unittest
 from paragraph_provenance.assessment import DecisionSettings
 from paragraph_provenance.dataset import FrozenDataset, ParagraphRow
 from paragraph_provenance.evaluation import evaluate
+from paragraph_provenance.generation import SOURCES
+from paragraph_provenance.pilot_rules import PilotGateConfig
 from paragraph_provenance.scoring import ParagraphScore
+from paragraph_provenance.tfidf import train_tfidf
 from tests.support import StubScorer
 
 
@@ -24,6 +27,79 @@ def human_row(index: int, writer: str, *, native: bool = False) -> ParagraphRow:
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_gate_audits_learned_anonymization_and_markup_features(self):
+        rows = tuple(
+            human_row(index, str(index))
+            | {"source": source, "text": text, "paragraph_id": f"{index}:{source}"}
+            for index in range(2)
+            for source, text in zip(SOURCES, ("garden", "Generic_Name", "<em>"), strict=True)
+        )
+        dataset = FrozenDataset("fixture", rows, (), (), {
+            row["paragraph_id"]: "train" if row["position"] == 0 and row["paragraph_id"].startswith("0:")
+            else "test" for row in rows
+        })
+        model = train_tfidf(dataset)
+        confounds = dict.fromkeys(("length", "register_readability", "topic"), model)
+        report = evaluate(
+            model, dataset, ("test",), DecisionSettings(),
+            confounds=confounds, gate=PilotGateConfig(), top_features=model.top_features(1),
+        )
+        self.assertFalse(report.pilot_gate["iii"].passed)
+        self.assertEqual(report.pilot_gate["iii"].measured["artifact_tokens"], ["<em>", "generic_name"])
+
+    def test_gate_inclusive_boundaries(self):
+        rows = tuple(
+            human_row(source_index * 100 + index, str(index))
+            | {"source": source}
+            for source_index, source in enumerate(SOURCES)
+            for index in range(100)
+        )
+        for index in range(40):
+            rows[index]["metadata"]["role"] = "native-control"
+        dataset = FrozenDataset("fixture", rows, (), (), dict.fromkeys(
+            (row["paragraph_id"] for row in rows), "test"
+        ))
+        scores = dict(zip(SOURCES, (
+            ParagraphScore(0, 0.5), ParagraphScore(1, 1), ParagraphScore(1, 0),
+        ), strict=True))
+
+        def scorer(correct, *, native_errors=None):
+            verdicts = {}
+            for position, row in enumerate(rows):
+                source_index, index = divmod(position, 100)
+                right = index < correct
+                if source_index == 0 and native_errors is not None:
+                    right = index >= native_errors if index < 40 else index >= 80 - native_errors
+                verdicts[row["text"]] = scores[SOURCES[(source_index + (not right)) % 3]]
+            return StubScorer(verdicts)
+
+        for baseline, accuracy, native_errors, expected in (
+            (44, 60, 10, (True, True, True, True)),
+            (45, 60, 11, (True, True, True, True)),
+            (45, 60, 10, (True, True, True, True)),
+            (46, 60, 10, (False, False, True, True)),
+            (45, 59, 10, (True, False, True, True)),
+            (45, 60, 9, (True, True, True, False)),
+            (45, 60, 0, (True, True, True, False)),
+        ):
+            with self.subTest(baseline=baseline, accuracy=accuracy, native_errors=native_errors):
+                # Rebalance the L2 errors whenever overall accuracy changes.
+                model = scorer(accuracy, native_errors=native_errors if accuracy == 60 else None)
+                report = evaluate(
+                    model, dataset, ("test",), DecisionSettings(),
+                    confounds=dict.fromkeys(("length", "register_readability", "topic"), scorer(baseline)),
+                    gate=PilotGateConfig(), top_features=(),
+                )
+                self.assertEqual(tuple(item.passed for item in report.pilot_gate.values())[:3], expected[:3])
+                if accuracy == 60:
+                    self.assertEqual(report.pilot_gate["iv"].passed, expected[3])
+        report = evaluate(
+            scorer(100), dataset, ("test",), DecisionSettings(),
+            confounds=dict.fromkeys(("length", "register_readability", "topic"), scorer(45)),
+            gate=PilotGateConfig(), top_features=(),
+        )
+        self.assertTrue(report.pilot_gate["iv"].passed)
+        self.assertEqual(report.pilot_gate["iv"].measured["status"], "both-zero")
     def test_writer_trials_and_exact_one_sided_upper_bound(self):
         rows = tuple(human_row(i, str(i % 299)) for i in range(300))
         dataset = FrozenDataset("fixture", rows, (), (), dict.fromkeys(

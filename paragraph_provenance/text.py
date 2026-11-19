@@ -20,10 +20,10 @@ def segment(document: str) -> tuple[Block, ...]:
         line = line.strip()
         if not line:
             continue
-        if re.fullmatch(r"(?:references|bibliography|works cited)\s*:?​?", line, re.I):
+        if re.fullmatch(r"(?:#{1,6}\s+)?(?:references|bibliography|works cited)\s*:??", line, re.I):
             kind = "heading"
             references = True
-        elif re.match(r"^#{1,6}\s+", line):
+        elif re.match(r"^#{1,6}\s+", line) or re.fullmatch(r"(?:introduction|conclusion|appendix)\s*:??", line, re.I):
             kind = "heading"
             references = False
         elif re.match(r"^>\s*", line):

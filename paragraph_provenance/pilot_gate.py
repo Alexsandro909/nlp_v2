@@ -91,9 +91,8 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
         if dataset.paragraphs_for(name)
     ]
     eval_sets = tuple(dict.fromkeys([*sets, gate.evaluation_set, *(args.eval_set or ())]))
-    features = tfidf.top_features(gate.top_features_per_source)
     report = evaluate(
-        tfidf, dataset, eval_sets, settings, confounds=confounds, gate=gate, top_features=features,
+        tfidf, dataset, eval_sets, settings, confounds=confounds, gate=gate,
     )
     assert report.pilot_gate is not None
     metadata = {
@@ -109,7 +108,6 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
         **metadata,
         "passed": all(rule.passed for rule in report.pilot_gate.values()),
         "evaluation": asdict(report),
-        "top_tfidf_features": [asdict(feature) for feature in features],
     }
     output = json.dumps(payload, indent=2, allow_nan=False) + "\n"
     (args.output_dir / "gate-report.json").write_text(output, encoding="utf-8")

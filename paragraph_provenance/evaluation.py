@@ -12,7 +12,7 @@ from .generation import AI_SOURCES, SOURCES, Source
 from .pilot_rules import GateRule, PilotGateConfig, pilot_rules
 from .scoring import Scorer
 from .splits import Split
-from .tfidf_features import TfidfFeature
+from .tfidf_features import FeatureAuditableScorer, TfidfFeature
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,7 @@ class FalseAccusationRate:
     paragraph_accused: int
     paragraph_trials: int
     paragraph_rate: float
+    assumed_writer_trials: int
 
 
 type Breakdown = dict[str, dict[str, FalseAccusationRate]]
@@ -36,6 +37,7 @@ class EvaluationReport:
     confound_macro_f1: dict[str, dict[str, float]]
     margin_over_best_confound: dict[str, float]
     pilot_gate: dict[str, GateRule] | None
+    top_tfidf_features: tuple[TfidfFeature, ...]
 
 
 def _breakdown(rows: Sequence[ParagraphRow], verdicts: Sequence[Source]) -> Breakdown:
@@ -60,18 +62,20 @@ def _breakdown(rows: Sequence[ParagraphRow], verdicts: Sequence[Source]) -> Brea
         if metadata["native_control_group"]:
             groups.append(("native_control", metadata["native_control_group"]))
         for group in groups:
-            trials[group].append((writer, verdict in AI_SOURCES))
+            assumed = metadata["writer_id_is_assumed"] or not metadata["writer_id"]
+            trials[group].append((writer, verdict in AI_SOURCES, assumed))
 
     result: Breakdown = {}
     for (dimension, group), paragraphs in sorted(trials.items()):
-        writers = {writer for writer, _ in paragraphs}
-        accused = {writer for writer, flagged in paragraphs if flagged}
+        writers = {writer for writer, _, _ in paragraphs}
+        accused = {writer for writer, flagged, _ in paragraphs if flagged}
+        assumed = {writer for writer, _, proxy in paragraphs if proxy}
         n, k = len(writers), len(accused)
-        paragraph_accused = sum(flagged for _, flagged in paragraphs)
+        paragraph_accused = sum(flagged for _, flagged, _ in paragraphs)
         upper = 1.0 if k == n else float(beta.ppf(0.95, k + 1, n - k))
         result.setdefault(dimension, {})[group] = FalseAccusationRate(
             k, n, k / n, upper, paragraph_accused, len(paragraphs),
-            paragraph_accused / len(paragraphs),
+            paragraph_accused / len(paragraphs), len(assumed),
         )
     return result
 
@@ -109,16 +113,14 @@ def evaluate(
     *,
     confounds: Mapping[str, Scorer] | None = None,
     gate: PilotGateConfig | None = None,
-    top_features: Sequence[TfidfFeature] | None = None,
 ) -> EvaluationReport:
-    if gate is not None and (
-        set(confounds or {}) != set(CONFOUND_NAMES)
-        or gate.evaluation_set not in eval_sets
-        or top_features is None
-    ):
-        raise ValueError("The pilot gate requires all confounds, a held-out set and a feature audit.")
-    if gate is not None and gate.evaluation_set in ("train", "validation"):
-        raise ValueError("The pilot gate must use held-out data.")
+    top_features: tuple[TfidfFeature, ...] = ()
+    if gate is not None:
+        if set(confounds or {}) != set(CONFOUND_NAMES) or not isinstance(scorer, FeatureAuditableScorer):
+            raise ValueError("The pilot gate requires all confounds and a Scorer with a feature audit.")
+        if gate.evaluation_set not in eval_sets or gate.evaluation_set in ("train", "validation"):
+            raise ValueError("The pilot gate must use a requested held-out evaluation set.")
+        top_features = tuple(scorer.top_features(gate.top_features_per_source))
 
     macro_f1: dict[str, float] = {}
     false_accusations: dict[str, Breakdown] = {}
@@ -144,8 +146,8 @@ def evaluate(
             cohorts = false_accusations[split].get("cohort", {})
             native, l2 = cohorts.get("native-control"), cohorts.get("L2")
             rules = pilot_rules(
-                gate, model_f1, baseline_f1, top_features or (),
+                gate, model_f1, baseline_f1, top_features,
                 Fraction(native.writer_accused, native.writer_trials) if native else None,
                 Fraction(l2.writer_accused, l2.writer_trials) if l2 else None,
             )
-    return EvaluationReport(macro_f1, false_accusations, confound_macro_f1, margins, rules)
+    return EvaluationReport(macro_f1, false_accusations, confound_macro_f1, margins, rules, top_features)

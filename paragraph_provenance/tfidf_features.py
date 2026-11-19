@@ -1,5 +1,9 @@
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
+
+from .scoring import Scorer
 
 
 # Retain residual artifact tokens during vectorization so the audit can see them.
@@ -21,6 +25,11 @@ class TfidfFeature:
     source: str
     token: str
     coefficient: float
+
+
+@runtime_checkable
+class FeatureAuditableScorer(Scorer, Protocol):
+    def top_features(self, count: int) -> Sequence[TfidfFeature]: ...
 
 
 def tokenize(text: str) -> list[str]:

@@ -67,5 +67,7 @@ def pilot_rules(
             "l2_writer_rate": float(l2_rate) if l2_rate is not None else None,
             "ratio": float(ratio) if ratio is not None else None,
             "status": cohort_status, "maximum_ratio": config.max_false_accusation_ratio,
+            "recommendation": "Read both writer upper bounds before interpreting equal zero rates."
+            if cohort_status == "both-zero" else None,
         }),
     }

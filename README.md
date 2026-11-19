@@ -182,8 +182,9 @@ Each writer contributes one trial per reported group. Any Claude or
 ChatGPT Verdict on that writer's Human Paragraphs in the group counts as
 one False accusation. Writer IDs are corpus-scoped. As described in
 ADR-0004, PERSUADE uses one essay per assumed writer. Other records without
-a writer ID also fall back to the essay ID. The report gives one-sided 95%
-Clopper-Pearson writer bounds and Paragraph-level counts and rates, with
+a writer ID also fall back to the essay ID. The report gives counts of
+assumed writer trials, one-sided 95% Clopper-Pearson writer bounds, and
+Paragraph-level counts and rates, with
 length bins of 1-49, 50-99 and 100+ words. The native-control cohort includes
 PERSUADE non-ELL and ICNALE ENS writers.
 

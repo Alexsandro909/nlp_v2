@@ -8,7 +8,13 @@ from paragraph_provenance.pilot_rules import PilotGateConfig
 from paragraph_provenance.scoring import ParagraphScore
 from paragraph_provenance.splits import Split
 from paragraph_provenance.tfidf import train_tfidf
+from paragraph_provenance.tfidf_features import TfidfFeature
 from tests.support import StubScorer
+
+
+class CleanFeatureScorer(StubScorer):
+    def top_features(self, count: int) -> tuple[TfidfFeature, ...]:
+        return (TfidfFeature("Human", "garden", 1.0),)
 
 
 def human_row(index: int, writer: str, *, native: bool = False) -> ParagraphRow:
@@ -52,7 +58,7 @@ class EvaluationTests(unittest.TestCase):
         confounds = dict.fromkeys(("length", "register_readability", "topic"), model)
         report = evaluate(
             model, dataset, ("test",), DecisionSettings(),
-            confounds=confounds, gate=PilotGateConfig(), top_features=model.top_features(1),
+            confounds=confounds, gate=PilotGateConfig(top_features_per_source=1),
         )
         self.assertFalse(report.pilot_gate["iii"].passed)
         self.assertEqual(report.pilot_gate["iii"].measured["artifact_tokens"], ["<em>", "generic_name"])
@@ -65,7 +71,7 @@ class EvaluationTests(unittest.TestCase):
             for index in range(100)
         )
         for index in range(40):
-            rows[index]["metadata"]["role"] = "native-control"
+            rows[index]["metadata"]["native_control_group"] = "XX_1"
         dataset = frozen(rows)
         scores = dict(zip(SOURCES, (
             ParagraphScore(0, 0.5), ParagraphScore(1, 1), ParagraphScore(1, 0),
@@ -79,7 +85,7 @@ class EvaluationTests(unittest.TestCase):
                 if source_index == 0 and native_errors is not None:
                     right = index >= native_errors if index < 40 else index >= 80 - native_errors
                 verdicts[row["text"]] = scores[SOURCES[(source_index + (not right)) % 3]]
-            return StubScorer(verdicts)
+            return CleanFeatureScorer(verdicts)
 
         for baseline, accuracy, native_errors, expected in (
             (44, 60, 10, (True, True, True, True)),
@@ -96,7 +102,7 @@ class EvaluationTests(unittest.TestCase):
                 report = evaluate(
                     model, dataset, ("test",), DecisionSettings(),
                     confounds=dict.fromkeys(("length", "register_readability", "topic"), scorer(baseline)),
-                    gate=PilotGateConfig(), top_features=(),
+                    gate=PilotGateConfig(),
                 )
                 self.assertEqual(tuple(item.passed for item in report.pilot_gate.values())[:3], expected[:3])
                 if accuracy == 60:
@@ -104,7 +110,7 @@ class EvaluationTests(unittest.TestCase):
         report = evaluate(
             scorer(100), dataset, ("test",), DecisionSettings(),
             confounds=dict.fromkeys(("length", "register_readability", "topic"), scorer(45)),
-            gate=PilotGateConfig(), top_features=(),
+            gate=PilotGateConfig(),
         )
         self.assertTrue(report.pilot_gate["iv"].passed)
         self.assertEqual(report.pilot_gate["iv"].measured["status"], "both-zero")

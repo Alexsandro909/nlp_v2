@@ -14,11 +14,11 @@ class Scorer(Protocol):
         """Return P(AI) and P(Claude | AI) per normalized Paragraph, in order."""
 
 def source_scores(
-    classes: Iterable[str], probabilities: Iterable[Sequence[float]],
+    sources: Iterable[str], probabilities: Iterable[Sequence[float]],
 ) -> list[ParagraphScore]:
     """Convert three-class probabilities to the Scorer contract."""
-    labels = list(classes)
-    claude, chatgpt = labels.index("Claude"), labels.index("ChatGPT")
+    ordered_sources = list(sources)
+    claude, chatgpt = ordered_sources.index("Claude"), ordered_sources.index("ChatGPT")
     scores = []
     for row in probabilities:
         p_claude = float(row[claude])

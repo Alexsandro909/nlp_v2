@@ -38,6 +38,58 @@ class FixtureGenerator:
 
 
 class GroupedSplitsTests(unittest.TestCase):
+    def test_prompt_and_essay_quote_styles_cannot_cross_splits(self):
+        documents = [
+            essay("Main", "named", "one", prompt_text='Discuss "public schools".'),
+            essay("Main", "linked", "one"),
+            essay("Main", "copy", "two", text='The teacher said "read often" during the long lesson.'),
+            essay("Extra", "prompt", "three", prompt_text="Discuss \u201cpublic schools\u201d."),
+            essay("Extra", "essay", "four", text="The teacher said \u201cread often\u201d during the long lesson."),
+        ]
+        self.assertEqual(documents[2].metadata["content_hash"], documents[4].metadata["content_hash"])
+        legacy_copy = documents[2]
+        documents[2] = replace(legacy_copy, metadata=legacy_copy.metadata | {"content_hash": "legacy"})
+        with tempfile.TemporaryDirectory() as root:
+            dataset = build_dataset([documents], FixtureGenerator(),
+                                    DatasetConfig(Path(root), held_out_corpus="Extra"))
+
+        self.assertEqual(dataset.split_exclusions["Main"], {
+            "linked": "bridging-prompt", "named": "bridging-prompt", "copy": "duplicate",
+        })
+        self.assertEqual({row["metadata"]["essay_id"] for row in dataset.paragraphs_for("unseen-corpus")},
+                         {"prompt", "essay"})
+
+    def test_generator_registers_final_request_ids_during_preparation(self):
+        class RegisteringGenerator(FixtureGenerator):
+            def prepare_requests(self, requests):
+                self.registered = {request.request_id for request in requests}
+                return requests
+
+            def generate(self, requests):
+                self.submitted = {request.request_id for request in requests}
+                return super().generate(requests)
+
+        generator = RegisteringGenerator()
+        with tempfile.TemporaryDirectory() as root:
+            dataset = build_dataset([[essay("Main", "1", "1")]], generator, DatasetConfig(Path(root)))
+
+        self.assertEqual(generator.registered, generator.submitted)
+        self.assertEqual(generator.registered, {entry["request_id"] for entry in dataset.generation_manifest})
+        for request_id in generator.registered:
+            self.assertRegex(request_id, r"^Main:1:0:(Claude|ChatGPT):[a-f0-9]{16}$")
+
+    def test_raw_copies_stay_linked_when_line_breaks_change_assessed_prose(self):
+        text = "Several students waited for the bus to arrive after school."
+        first = essay("Main", "copy", "one", text=f"{text}\n# After School")
+        second = essay("Extra", "held", "two", text=f"{text} # After School")
+        self.assertNotEqual(first.metadata["content_hash"], second.metadata["content_hash"])
+
+        with tempfile.TemporaryDirectory() as root:
+            dataset = build_dataset([[first, second]], FixtureGenerator(),
+                                    DatasetConfig(Path(root), held_out_corpus="Extra"))
+
+        self.assertEqual(dataset.split_exclusions["Main"], {"copy": "bridging-duplicate"})
+
     def test_build_excludes_bridges_and_superseded_drafts(self):
         documents = [
             essay("PELIC", "first", "one", writer="reviser", version=1),

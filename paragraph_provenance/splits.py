@@ -1,10 +1,13 @@
 ﻿from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable, Sequence
 from dataclasses import dataclass
+from hashlib import sha256
 from random import Random
 from typing import Literal
+from unicodedata import normalize as unicode_normalize
 
-from .corpus import KnownHumanDocument
+from .corpus import KnownHumanDocument, document_content_hash
+from .text import normalize
 
 
 type Split = Literal["train", "validation", "test"]
@@ -33,7 +36,7 @@ class EssaySplits:
 
 
 def _prompt_text(document: KnownHumanDocument) -> str | None:
-    return " ".join((document.metadata["prompt"] or "").casefold().split()) or None
+    return normalize(document.metadata["prompt"] or "").casefold() or None
 
 
 def _prompt_key(document: KnownHumanDocument) -> tuple[str, str]:
@@ -57,9 +60,12 @@ def _draft_family(document: KnownHumanDocument, canonical_prompt: EssayKey) -> H
     return None
 
 
-def _prompt_groups(documents: Sequence[KnownHumanDocument]) -> Iterable[list[KnownHumanDocument]]:
+def _linked_groups(
+    documents: Sequence[KnownHumanDocument],
+    keys_for: Callable[[KnownHumanDocument], Iterable[tuple[str, ...]]],
+) -> Iterable[list[KnownHumanDocument]]:
     parents = list(range(len(documents)))
-    prompt_indices: dict[tuple[str, ...], int] = {}
+    indices: dict[tuple[str, ...], int] = {}
 
     def root(index: int) -> int:
         while index != parents[index]:
@@ -68,18 +74,28 @@ def _prompt_groups(documents: Sequence[KnownHumanDocument]) -> Iterable[list[Kno
         return index
 
     for index, document in enumerate(documents):
-        local_key = ("local", document.metadata["corpus"], *_prompt_key(document))
-        keys = [local_key]
-        if prompt := _prompt_text(document):
-            keys.append(("shared", prompt))
-        for key in keys:
-            previous = prompt_indices.setdefault(key, index)
+        for key in keys_for(document):
+            previous = indices.setdefault(key, index)
             parents[root(index)] = root(previous)
 
     grouped: dict[int, list[KnownHumanDocument]] = defaultdict(list)
     for index, document in enumerate(documents):
         grouped[root(index)].append(document)
     return grouped.values()
+
+
+def _prompt_links(document: KnownHumanDocument) -> Iterable[tuple[str, ...]]:
+    yield ("local", document.metadata["corpus"], *_prompt_key(document))
+    if prompt := _prompt_text(document):
+        yield ("shared", prompt)
+
+
+def _content_links(document: KnownHumanDocument) -> Iterable[tuple[str, ...]]:
+    if digest := document_content_hash(document.text):
+        yield ("prose", digest)
+    # Preserve links between raw copies even if their line breaks classify blocks differently.
+    if raw := " ".join(unicode_normalize("NFC", document.text).split()):
+        yield ("raw", sha256(raw.encode("utf-8")).hexdigest())
 
 
 def _predominant_semester(bucket: Sequence[KnownHumanDocument]) -> tuple[str, int]:
@@ -175,7 +191,7 @@ def split_essays(
         if slices:
             holdouts[essay_key(document)] = tuple(slices)
     forced_test = set(holdouts)
-    prompt_groups = list(_prompt_groups(eligible))
+    prompt_groups = list(_linked_groups(eligible, _prompt_links))
     canonical_prompts = {
         essay_key(document): essay_key(group[0])
         for group in prompt_groups for document in group
@@ -219,7 +235,8 @@ def split_essays(
     for group in groups(_writer_key):
         trim_bridges(group, "bridging-writer")
 
-    for group in groups(lambda document: document.metadata.get("content_hash")):
+    retained_documents = [document for document in eligible if essay_key(document) in assignments]
+    for group in _linked_groups(retained_documents, _content_links):
         if len({document.metadata["corpus"] for document in group}) > 1:
             # Retain an evaluation-only copy first, otherwise prefer ELLIPSE's dedicated L2 cohort.
             retained = min(group, key=lambda document: (

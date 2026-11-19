@@ -76,7 +76,8 @@ class BatchGenerator:
         return self.config.assign(request, held_out=held_out)
 
     def prepare_requests(self, requests: Sequence[GenerationRequest]) -> Sequence[GenerationRequest]:
-        return [self.assign(request) for request in requests]
+        return [request if request.base_request_id != request.request_id else self.assign(request)
+                for request in requests]
 
     def fingerprint(self) -> dict[str, Any]:
         return self.config.snapshot()

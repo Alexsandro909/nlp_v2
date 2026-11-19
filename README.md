@@ -35,10 +35,12 @@ it is included in the frozen dataset fingerprint.
 - PERSUADE validates the dates on every discourse row and uses the latest
   explicit date across an essay's rows. ICNALE requires a working
   `ICNALE_ZIP_PASSWORD` to load its evaluation cohort.
-- `DocumentMetadata.content_hash` is the SHA-256 hex digest of the essay
-  text encoded as UTF-8 after Unicode NFC normalization and whitespace
-  collapsing. It preserves case and punctuation. Readers retain each
-  corpus record so grouped splits can use this hash across corpora.
+- `DocumentMetadata.content_hash` is the SHA-256 hex digest of the assessed
+  prose after shared normalization, joined with spaces and encoded as UTF-8.
+  Essays without normalized prose have an empty hash. The splitter
+  recomputes the hash from the essay text and preserves raw copy links
+  when line breaks classify their blocks differently. Prompt groups use the
+  same normalizer on prompt stems before case-folding.
 - `generation.Generator.estimate_cost(requests)` returns the estimated batch
   cost in USD before generation. `generate(requests)` returns one dated
   `GeneratedText` or `GenerationFailure` per request ID. Both outcome types
@@ -119,9 +121,11 @@ Pass `BatchGenerator(GenerationConfig(seed=42), ledger_path=shared_path)` to
 also accepts an explicit `GENERATION_LEDGER_PATH` environment setting. Set
 `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` in the process environment.
 
-A Generator may implement `prepare_requests(requests)` to supply the effective
-request settings before a dataset build. It must preserve the request IDs and
-Writing contexts. A Generator may implement `fingerprint()` to return a
+A Generator may implement `assign(request, held_out=...)` to choose effective
+generation settings before the builder hashes the request.
+`prepare_requests(requests)` receives the finalized requests, which it can
+register or reorder for generation. It returns the same requests with their
+IDs and settings intact. A Generator may implement `fingerprint()` to return a
 JSON-serializable settings snapshot. The builder stores this snapshot in
 `dataset.json` as `generation_config` and includes it in the freeze hash.
 The generation manifest records the actual `cost_usd` for each entry.

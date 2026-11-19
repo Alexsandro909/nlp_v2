@@ -194,16 +194,16 @@ def _prepare_split_requests(
 ) -> list[GenerationRequest]:
     prepare = getattr(generator, "prepare_requests", None)
     assign = getattr(generator, "assign", None)
-    prepared = list(prepare(requests) if callable(prepare) else requests)
+    finalized = []
     payload_fingerprint = getattr(generator, "request_fingerprint", None)
     ordinary_models: set[str] = set()
-    for index, request in enumerate(prepared):
-        if request.writing_context.context_id in unseen_model_contexts:
-            held_out = (
-                assign(request, held_out=True) if callable(assign)
-                else replace(request, model=held_out_models[request.source])
-            )
-            request = held_out
+    for request in requests:
+        held_out = request.writing_context.context_id in unseen_model_contexts
+        if callable(assign):
+            request = assign(request, held_out=held_out)
+        elif held_out:
+            request = replace(request, model=held_out_models[request.source])
+        if held_out:
             reserved_models.add(request.model)
         else:
             ordinary_models.add(request.model)
@@ -212,9 +212,14 @@ def _prepare_split_requests(
         payload = payload_fingerprint(request) if callable(payload_fingerprint) else None
         fingerprint = json.dumps([fields, payload], sort_keys=True).encode("utf-8")
         digest = hashlib.sha256(fingerprint).hexdigest()[:16]
-        prepared[index] = replace(request, request_id=f"{request.request_id}:{digest}")
+        finalized.append(replace(request, request_id=f"{request.request_id}:{digest}"))
     if overlap := sorted(ordinary_models & reserved_models):
         raise ValueError(f"Held-out model {overlap[0]!r} cannot be assigned to ordinary generation.")
+    if not callable(prepare):
+        return finalized
+    prepared = list(prepare(tuple(finalized)))
+    if len(prepared) != len(finalized) or set(prepared) != set(finalized):
+        raise ValueError("prepare_requests must preserve finalized requests. Use assign to set generation fields.")
     return prepared
 
 
@@ -253,7 +258,8 @@ def build_dataset(
         settings["generation"] = generation_config
     settings = json.loads(json.dumps(settings))
     fingerprint = json.dumps(
-        [PREPROCESSING_VERSION, settings, [asdict(doc) for doc in documents]], sort_keys=True
+        [PREPROCESSING_VERSION, "normalized-split-keys", settings, [asdict(doc) for doc in documents]],
+        sort_keys=True,
     )
     input_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
     path = config.output_dir / "dataset.json"

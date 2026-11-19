@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from paragraph_provenance.dataset import DatasetConfig, build_dataset
@@ -98,3 +99,39 @@ class CorpusReaderTests(unittest.TestCase):
             self.assertTrue(metadata["writer_id_is_assumed"])
             self.assertEqual(metadata["prompt_id"], "Community")
             self.assertEqual(metadata["prompt"], "Should we volunteer?")
+
+    def test_icnale_reads_only_original_essays_and_groups_writers_across_prompts(self):
+        from paragraph_provenance.icnale import read_icnale
+
+        with ZipFile(self.root / "ICNALE_WE_2.6.zip", "w") as archive:
+            for stem in ("WE_JPN_PTJ0_001_B1_1", "WE_JPN_SMK0_001_B1_1", "WE_ENS_PTJ0_001_XX_2"):
+                archive.writestr(f"ICNALE_WE_2.6/WE_0_Unclassified_Unmerged/{stem}.txt", ESSAY)
+            archive.writestr("ICNALE_WE_2.6/WE_1_Classified_Unmerged/WE_JPN_PTJ0_001_B1_1.txt", ESSAY)
+            archive.writestr("ICNALE_WE_Plus/WE_0_Unclassified_Unmerged/WE_JPN_PTJ0_002_B1_1.txt", ESSAY)
+        with patch.dict("os.environ", {"ICNALE_ZIP_PASSWORD": "fixture"}):
+            documents = self.assert_build_accepts(read_icnale(self.root), {
+                ("ICNALE", "WE_JPN_PTJ0_001_B1_1"), ("ICNALE", "WE_JPN_SMK0_001_B1_1"),
+                ("ICNALE", "WE_ENS_PTJ0_001_XX_2"),
+            })
+        ptj = documents["ICNALE", "WE_JPN_PTJ0_001_B1_1"]
+        smk = documents["ICNALE", "WE_JPN_SMK0_001_B1_1"]
+        native = documents["ICNALE", "WE_ENS_PTJ0_001_XX_2"]
+        self.assertEqual(ptj["writer_id"], smk["writer_id"])
+        self.assertNotEqual(ptj["writer_id"], native["writer_id"])
+        self.assertEqual(ptj["country"], "JPN")
+        self.assertEqual(smk["prompt_id"], "SMK")
+        self.assertIsNone(native["country"])
+        self.assertEqual(native["l1"], "English")
+        self.assertEqual(native["native_control_group"], "XX_2")
+        self.assertTrue(all(doc["role"] == "eval-only" for doc in documents.values()))
+
+    def test_icnale_refuses_archive_without_dated_written_essays(self):
+        from paragraph_provenance.icnale import read_icnale
+
+        zip_member(
+            self.root / "ICNALE_WE_2.6.zip",
+            "ICNALE_WE_Plus/WE_0_Unclassified_Unmerged/WE_JPN_PTJ0_001_B1_1.txt",
+            ESSAY,
+        )
+        with self.assertRaisesRegex(ValueError, "pre-November-2022"):
+            list(read_icnale(self.root))

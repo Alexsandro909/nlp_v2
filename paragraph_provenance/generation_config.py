@@ -16,6 +16,9 @@ class Model:
     documentation: str
     selection: str
     thinking: str | None = None
+    # Median words written beyond the target in pilot 2, subtracted from the requested range
+    # (ticket 27). Zero for models the pilot did not measure.
+    length_offset: int = 0
 
 
 # Provider documentation and pricing checked 2026-11-19.
@@ -26,12 +29,12 @@ MODELS = {
     "claude-haiku-5-5": Model(
         "Claude", 50, 250, 5, False, "low",
         "https://platform.claude.com/docs/en/models/haiku-5-5/overview",
-        "Required training model", "disabled",
+        "Required training model", "disabled", length_offset=20,
     ),
     "claude-sonnet-5-5": Model(
         "Claude", 1000, 5000, 50, False, "low",
         "https://platform.claude.com/docs/en/models/sonnet-5-5/overview",
-        "Required training model", "between_tools",
+        "Required training model", "between_tools", length_offset=6,
     ),
     "claude-opus-5-5": Model(
         "Claude", 2000, 10000, 100, False, "low",
@@ -41,13 +44,13 @@ MODELS = {
     "gpt-5.6-luna": Model(
         "ChatGPT", 100, 600, 10, True, "none",
         "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
-        "ChatGPT Free and Go default",
+        "ChatGPT Free and Go default", length_offset=5,
     ),
     "gpt-6-luna": Model(
         "ChatGPT", 50, 250, 5, True, "none",
         "https://developers.openai.com/api/docs/models/gpt-6-luna",
         "Lowest-cost adjacent GPT generation with Batch support. Free/Go text "
-        "chats have no documented model fallback.",
+        "chats have no documented model fallback.", length_offset=4,
     ),
     "gpt-6-sol": Model(
         "ChatGPT", 1000, 5000, 100, True, "none",
@@ -59,13 +62,17 @@ STYLES: tuple[PromptStyle, ...] = (
     "plain", "undergrad persona", "humanize", "expand-notes", "L2 persona",
 )
 TEMPERATURES = (0.3, 0.7, 1.0)
+# Human writers at every level use short everyday words (about 4.3 characters per word in
+# pilot 2), so no level asks for a range of vocabulary (ticket 25). Sentence shape comes from
+# the Human Paragraph itself, not from the level.
 LEVEL_GUIDANCE = {
-    "basic": "This student writes at a basic level: short, simple sentences and everyday vocabulary.",
-    "intermediate": "This student writes at an intermediate level: mostly straightforward "
-                    "sentences and common vocabulary, without sophisticated phrasing.",
-    "advanced": "This student writes at an advanced level: varied sentences and a good range "
-                "of vocabulary, like a capable student writer.",
+    "basic": "This student writes at a basic level, with a small everyday vocabulary.",
+    "intermediate": "This student writes at an intermediate level, with common everyday "
+                    "vocabulary and no sophisticated phrasing.",
+    "advanced": "This student writes at an advanced level: fluent, but still in plain "
+                "everyday words rather than formal or academic vocabulary.",
 }
+PLAIN_WORDS = "Use short, common words, as a student writing quickly would."
 # ICNALE L2 settings. Multilingual settings have multiple candidate L1s.
 ICNALE_LANGUAGES = (
     ("China", "Mandarin"), ("Indonesia", "Indonesian"), ("Japan", "Japanese"),
@@ -73,6 +80,22 @@ ICNALE_LANGUAGES = (
     ("Philippines", "Filipino"), ("Thailand", "Thai"), ("Hong Kong", "Cantonese"),
     ("Taiwan", "Mandarin"),
 )
+
+
+def _sentence_shape(lengths: tuple[int, ...], scale: float) -> str:
+    """Ask for the Human Paragraph's sentence count and spread, scaled to the requested length.
+
+    Pilot 2's register baseline separated the Sources mostly by sentence length and its
+    variance (ticket 25), so counterparts copy the Human sentence shape as they copy its length.
+    """
+    if not lengths:
+        return ""
+    if len(lengths) == 1:
+        return "Write it as a single sentence. "
+    shortest = max(1, round(min(lengths) * scale))
+    longest = max(shortest, round(max(lengths) * scale))
+    return (f"Use {len(lengths)} sentences: the shortest about {shortest} words and the longest "
+            f"about {longest} words. ")
 
 
 @dataclass(frozen=True)
@@ -121,16 +144,20 @@ class GenerationConfig:
         preceding = "\n\n".join(context.preceding_paragraphs) or "(Start of document.)"
         # Match the writer's level so polish does not separate the Sources (ticket 19).
         guidance = [LEVEL_GUIDANCE[context.proficiency]] if context.proficiency else []
+        guidance.append(PLAIN_WORDS)
         if context.preceding_paragraphs:
             guidance.append("Match the vocabulary, sentence length and tone of the preceding "
                             "paragraphs, which this student wrote.")
         guidance.append("Do not add deliberate mistakes.")
-        # Generated text tends to overshoot, so state a hard range inside the ±30% rule (ticket 20).
+        # Generated text tends to overshoot, so state a hard range inside the ±30% rule (ticket 20),
+        # moved down by the model's measured overshoot but never below half the target (ticket 27).
         target = request.target_length
-        low, high = max(1, round(target * 0.85)), max(1, round(target * 1.15))
+        aim = max(1, (target + 1) // 2, target - self.models[request.model].length_offset)
+        low, high = max(1, round(aim * 0.85)), max(1, round(aim * 1.15))
         return (
             f"{directions[request.prompt_style]} {' '.join(guidance)} Continue the writing below "
             f"in {low} to {high} words, and never more than {high} words. "
+            f"{_sentence_shape(request.target_sentence_lengths, aim / target)}"
             "Return one paragraph of prose only. "
             "The assignment prompt and preceding paragraphs are context.\n\n"
             f"Assignment prompt:\n{assignment}\n\nPreceding paragraphs:\n{preceding}"

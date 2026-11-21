@@ -11,6 +11,7 @@ from sklearn.preprocessing import StandardScaler
 from .dataset import FrozenDataset, ParagraphRow
 from .generation import SOURCES
 from .scoring import ParagraphScore, Scorer, source_scores
+from .text import sentence_lengths
 
 
 def _length(text: str) -> dict[str, int]:
@@ -20,7 +21,7 @@ def _length(text: str) -> dict[str, int]:
 def _register_readability(text: str) -> dict[str, float]:
     words = re.findall(r"\b\w+\b", text.lower())
     count = max(1, len(words))
-    lengths = [len(part.split()) for part in re.split(r"[.!?]+", text) if part.strip()]
+    lengths = sentence_lengths(text)
     sentence_count = max(1, len(lengths))
     mean = sum(lengths) / sentence_count
     characters_per_word = sum(map(len, words)) / count

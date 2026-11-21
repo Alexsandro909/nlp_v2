@@ -16,7 +16,8 @@ from paragraph_provenance.corpus import KnownHumanDocument
 from paragraph_provenance.dataset import DatasetConfig, FrozenDataset, build_dataset
 from paragraph_provenance.generation import GeneratedText, GenerationFailure, GenerationRequest, WritingContext
 from paragraph_provenance.generation_config import GenerationConfig, STYLES
-from paragraph_provenance.generation_ledger import InvalidLedger
+from paragraph_provenance.generation_ledger import SPEND_CAP, InvalidLedger
+from paragraph_provenance.text import sentence_lengths
 from tests.support import ClaudeBatchStub, OpenAIBatchStub
 
 
@@ -168,16 +169,52 @@ class BatchGenerationTests(unittest.TestCase):
         request = synthetic_request()
         levelled = replace(request, writing_context=replace(request.writing_context, proficiency="basic"))
         prompt = config.prompt(levelled)
-        self.assertIn("basic level: short, simple sentences", prompt)
+        self.assertIn("basic level, with a small everyday vocabulary", prompt)
+        self.assertIn("Use short, common words", prompt)
         self.assertIn("preceding paragraphs, which this student wrote", prompt)
         self.assertIn("Do not add deliberate mistakes.", prompt)
-        self.assertIn("in 17 to 23 words, and never more than 23 words", prompt)
+        self.assertNotIn("range of vocabulary", config.prompt(replace(
+            request, writing_context=replace(request.writing_context, proficiency="advanced"))))
 
         opening = replace(request, writing_context=replace(request.writing_context, preceding_paragraphs=()))
         prompt = config.prompt(opening)
-        self.assertNotIn("level:", prompt)
+        self.assertNotIn("level", prompt)
+        self.assertIn("Use short, common words", prompt)
         self.assertNotIn("which this student wrote", prompt)
         self.assertIn("(Start of document.)", prompt)
+
+    def test_word_range_moves_down_by_each_models_measured_overshoot(self):
+        config = GenerationConfig()
+        ranges = {
+            (model, target): config.prompt(replace(synthetic_request(model, source), target_length=target))
+            for model, source in (("gpt-6-luna", "ChatGPT"), ("claude-haiku-5-5", "Claude"),
+                                  ("claude-opus-5-5", "Claude"))
+            for target in (20, 100)
+        }
+        # gpt-6-luna overshot by 4 words: aim 16 and 96 instead of 20 and 100.
+        self.assertIn("in 14 to 18 words, and never more than 18 words", ranges["gpt-6-luna", 20])
+        self.assertIn("in 82 to 110 words", ranges["gpt-6-luna", 100])
+        # Haiku overshot by 20 words, but never aim below half the target.
+        self.assertIn("in 8 to 12 words", ranges["claude-haiku-5-5", 20])
+        self.assertIn("in 68 to 92 words", ranges["claude-haiku-5-5", 100])
+        # Opus was not measured, so its range stays around the target.
+        self.assertIn("in 17 to 23 words", ranges["claude-opus-5-5", 20])
+
+    def test_prompt_copies_the_human_sentence_shape_scaled_to_the_word_range(self):
+        config = GenerationConfig()
+        request = replace(synthetic_request("claude-opus-5-5", "Claude"), target_length=40)
+        shapes = {
+            lengths: config.prompt(replace(request, target_sentence_lengths=lengths))
+            for lengths in ((), (40,), (5, 20, 15))
+        }
+        self.assertNotIn("single sentence", shapes[()])
+        self.assertNotIn("Use 3 sentences", shapes[()])
+        self.assertIn("Write it as a single sentence.", shapes[40,])
+        self.assertIn("Use 3 sentences: the shortest about 5 words and the longest about 20 words.",
+                      shapes[5, 20, 15])
+        # Haiku aims at 20 of 40 words, so the sentence lengths halve with it.
+        haiku = config.prompt(replace(request, model="claude-haiku-5-5", target_sentence_lengths=(5, 20, 15)))
+        self.assertIn("Use 3 sentences: the shortest about 2 words and the longest about 10 words.", haiku)
 
     def test_build_dataset_freezes_batch_settings_and_actual_costs(self):
         document = KnownHumanDocument(
@@ -227,6 +264,7 @@ class BatchGenerationTests(unittest.TestCase):
                 replace(synthetic_request(source=source),
                         writing_context=WritingContext("Synthetic:1:0", "Write about libraries.", ()),
                         target_length=len(document.text.split()),
+                        target_sentence_lengths=sentence_lengths(document.text),
                         request_id=f"Synthetic:1:0:{source}")
                 for source in ("Claude", "ChatGPT")
             ]
@@ -286,7 +324,9 @@ class BatchGenerationTests(unittest.TestCase):
             path = Path(directory) / "ledger"
             config = GenerationConfig()
             model = "claude-sonnet-5-5"
-            config.models[model] = replace(config.models[model], input_rate=20_000_000)
+            # Price input so one request reserves about 60% of the cap and a second cannot fit.
+            input_bound = len(config.prompt(synthetic_request(model, "Claude", 1)).encode("utf-8")) + 512
+            config.models[model] = replace(config.models[model], input_rate=SPEND_CAP * 3 // (5 * input_bound))
             first = BatchGenerator(config, ledger_path=path, init_ledger=True, clients={"Claude": WaitingClaude()})
             second = BatchGenerator(config, ledger_path=path, clients={"Claude": ClaudeBatchStub()})
             future = pool.submit(first.generate, [synthetic_request(model, "Claude", 1)])

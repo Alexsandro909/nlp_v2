@@ -31,6 +31,8 @@ class GenerationRequest:
     prompt_style: PromptStyle
     temperature: Temperature
     request_id: str
+    # Words per sentence in the Human Paragraph, so counterparts match its sentence shape (ticket 25).
+    target_sentence_lengths: tuple[int, ...] = ()
 
     @property
     def base_request_id(self) -> str:

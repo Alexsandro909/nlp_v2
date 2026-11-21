@@ -77,6 +77,7 @@ class WalkingSkeletonTests(unittest.TestCase):
         self.assertEqual(request.writing_context.prompt, "Describe a repair.")
         self.assertEqual(request.writing_context.preceding_paragraphs, ("We mended the wooden fence.",))
         self.assertEqual(request.target_length, 5)
+        self.assertEqual(request.target_sentence_lengths, (5,))
         self.assertEqual(request.source, "Claude")
 
         replay = build_dataset(self.corpora, ScriptedGenerator({}), self.config)
@@ -109,6 +110,30 @@ class WalkingSkeletonTests(unittest.TestCase):
             self.assertEqual(manifest[request_id]["reason"], reason)
         self.assertEqual(dataset.config["incomplete_triplet_rule"], "exclude")
         self.assertEqual(build_dataset(self.corpora, ScriptedGenerator({}), self.config), dataset)
+
+    def test_placeholder_sign_offs_are_trimmed_and_other_placeholders_rejected(self):
+        cases = [
+            ("The old boards were replaced. Sincerely, [Your Name]", "accepted", True),
+            ("The old boards were replaced.\n\nBest regards,\n[Your Name]\n", "accepted", True),
+            ("The old boards were replaced. Thanks, [Name]", "accepted", True),
+            ("The old boards were replaced. [Your Name]", "accepted", True),
+            ("Dear [Recipient Name], the old boards were replaced.", "meta_text", False),
+            ("[Insert name] replaced the old boards.", "meta_text", False),
+            ("Sincerely, [Your Name] replaced the old boards.", "meta_text", False),
+            ("The old boards were replaced [sic] quickly.", "accepted", False),
+            ("Thank you for replacing the old boards.", "accepted", False),
+        ]
+        for index, (text, reason, trimmed) in enumerate(cases):
+            with self.subTest(text=text):
+                config = replace(self.config, output_dir=self.config.output_dir / str(index), length_tolerance=1)
+                self.generator.outputs["PELIC:1:0:Claude"] = GeneratedText(text, "2026-01-01")
+                dataset = build_dataset(self.corpora, self.generator, config)
+                entry = next(e for e in dataset.generation_manifest
+                             if e["writing_context_id"] == "PELIC:1:0" and e["source"] == "Claude")
+                self.assertEqual((entry["reason"], entry["trimmed_sign_off"]), (reason, trimmed))
+                if reason == "accepted" and trimmed:
+                    row = next(r for r in dataset.paragraphs if r["paragraph_id"] == "PELIC:1:0:Claude")
+                    self.assertEqual(row["text"], "The old boards were replaced.")
 
     def test_rejection_boundaries_and_short_overlap(self):
         cases = [

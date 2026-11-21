@@ -173,7 +173,8 @@ class CorpusReaderTests(unittest.TestCase):
         self.assertEqual(native["l1"], "English")
         self.assertEqual(native["native_control_group"], "XX_2")
         self.assertTrue(all(doc["role"] == "eval-only" for doc in documents.values()))
-        self.assertEqual((ptj["proficiency"], native["proficiency"]), ("intermediate", "advanced"))
+        # Native writers have no CEFR band, so they get no level (ticket 25).
+        self.assertEqual((ptj["proficiency"], native["proficiency"]), ("intermediate", None))
 
     def test_corpus_scores_band_into_the_shared_proficiency_scale(self):
         from paragraph_provenance.corpus import score_proficiency

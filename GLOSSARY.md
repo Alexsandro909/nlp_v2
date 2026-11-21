@@ -35,7 +35,7 @@ Text whose Human Source is trusted because it was collected before November 2022
 _Avoid_: Human data (unqualified), organic text
 
 **Matched triplet**:
-A Human Paragraph plus one Claude and one ChatGPT Paragraph, each generated from that Paragraph's Writing context at its length.
+A Human Paragraph plus one Claude and one ChatGPT Paragraph, each generated from that Paragraph's Writing context at its length and sentence count.
 _Avoid_: Pair, QA triple
 
 **Prompt style**:

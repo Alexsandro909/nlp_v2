@@ -15,7 +15,7 @@ from .generation import (
     Generator, PromptStyle, Source, Temperature, WritingContext,
 )
 from .splits import EssayKey, EvalSet, EvalSlice, Split, essay_key, split_essays
-from .text import PREPROCESSING_VERSION, has_word, normalize, prepare_blocks
+from .text import PREPROCESSING_VERSION, has_word, normalize, prepare_blocks, sentence_lengths
 
 
 class ParagraphRow(TypedDict):
@@ -29,6 +29,12 @@ class ParagraphRow(TypedDict):
     kind: NotRequired[str]
 
 
+# A template slot the model left for the student to fill, such as "[Your Name]" (ticket 28).
+_PLACEHOLDER = r"\[(?:your|insert|enter|name|student|signature|recipient)\b[^\[\]\n]{0,40}\]"
+_CLOSING = (r"sincerely|(?:best|kind|warm) regards|regards|best wishes|respectfully|thank you|thanks"
+            r"|yours (?:truly|sincerely|faithfully)")
+
+
 class GenerationEntry(TypedDict):
     request_id: str
     writing_context_id: str
@@ -40,6 +46,7 @@ class GenerationEntry(TypedDict):
     cost_usd: NotRequired[float | None]
     accepted: bool
     reason: str
+    trimmed_sign_off: NotRequired[bool]
 
 
 @dataclass(frozen=True)
@@ -57,7 +64,11 @@ class DatasetConfig:
         r"(?i)^\s*as an ai\b",
         r"(?i)^\s*here(?:['\u2019]s| is) (?:(?:the|a|your) )?(?:next )?(?:paragraph|continuation)\s*:",
         r"(?is)(?:^|[.!?]\s+|\n\s*)let me know if\b[^\n]*\s*$",
+        rf"(?i){_PLACEHOLDER}",
     )
+    # Human letters put the sign-off on its own line, so it never joins a Paragraph. A generated
+    # Paragraph ending "Sincerely, [Your Name]" is trimmed to match, not rejected (ticket 28).
+    sign_off_pattern: str = rf"(?i)\s*(?:\b(?:{_CLOSING})\b[,.:!]?\s*)?{_PLACEHOLDER}\s*$"
     incomplete_triplet_rule: str = "exclude"
     split_seed: int = 0
     held_out_corpus: str | None = None
@@ -153,6 +164,7 @@ def _paragraphs_and_requests(
                 requests.append(GenerationRequest(
                     context, len(text.split()), source, models[source],
                     config.prompt_style, config.temperature, f"{context_id}:{source}",
+                    sentence_lengths(text),
                 ))
             preceding.append(text)
     return paragraphs, requests
@@ -324,10 +336,13 @@ def build_dataset(
     for request in requests:
         outcome = outcomes[request.request_id]
         context_id = request.writing_context.context_id
+        trimmed = False
         if isinstance(outcome, GenerationFailure):
             text, reason = "", "generation_failed"
         else:
-            text = normalize(outcome.text)
+            raw = re.sub(config.sign_off_pattern, "", outcome.text)
+            trimmed = raw != outcome.text
+            text = normalize(raw)
             reason = _rejection_reason(text, human[context_id], request.target_length, config)
         if reason == "accepted":
             counterparts.setdefault(context_id, []).append((request, text))
@@ -342,6 +357,7 @@ def build_dataset(
             cost_usd=outcome.cost_usd,
             accepted=reason == "accepted",
             reason=reason,
+            trimmed_sign_off=trimmed,
         ))
 
     rows = []

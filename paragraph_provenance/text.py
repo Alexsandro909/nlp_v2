@@ -100,6 +100,11 @@ def normalize(text: str) -> str:
     return " ".join(text.split())
 
 
+def sentence_lengths(text: str) -> tuple[int, ...]:
+    """Word count of each sentence, splitting at runs of . ! or ?"""
+    return tuple(len(part.split()) for part in re.split(r"[.!?]+", text) if part.strip())
+
+
 def has_word(text: str) -> bool:
     """Require at least one alphanumeric character in normalized prose."""
     return any(char.isalnum() for char in text)

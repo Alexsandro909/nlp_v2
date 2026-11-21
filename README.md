@@ -149,10 +149,22 @@ measure onto one `proficiency` scale (basic, intermediate, advanced): PELIC
 `level_id` (2 basic, 3-4 intermediate, 5 advanced), the ELLIPSE `Overall`
 rubric score (2.0 or below basic, 4.0 or above advanced), the PERSUADE
 holistic score (1-2 basic, 5-6 advanced) and the ICNALE CEFR band (A2 basic,
-B1 intermediate, B2 and native ENS advanced). The prompt describes that level,
-asks the model to match the vocabulary and sentence length of the writer's
-preceding paragraphs, forbids deliberate mistakes, and states a hard word range
-of ±15% around the target, inside the ±30% rejection rule.
+B1 intermediate, B2 advanced). ICNALE's native ENS writers have no band and get
+no level. The prompt describes that level in plain-vocabulary terms, asks for
+short common words, asks the model to match the vocabulary and sentence length
+of the writer's preceding paragraphs, and forbids deliberate mistakes.
+
+The prompt also copies the Human Paragraph's shape: its sentence count and its
+shortest and longest sentence, as well as its length. The word range is ±15%
+around an aim inside the ±30% rejection rule. The aim is the target minus the
+model's `length_offset`, the median overshoot measured in pilot 2, and never
+less than half the target. The sentence lengths scale with the aim.
+
+A generated Paragraph that ends with a template sign-off such as
+`Sincerely, [Your Name]` has the sign-off trimmed before normalization, because
+Human letters keep their sign-off on a separate line. The manifest marks this
+with `trimmed_sign_off`. A placeholder anywhere else, such as `Dear [Recipient],`,
+is rejected as meta-text.
 
 Batch support and pricing were checked on 2026-11-19. Prices below are USD per
 million uncached, short-context input and output tokens. The pools can be

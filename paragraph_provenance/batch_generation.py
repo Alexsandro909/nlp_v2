@@ -171,7 +171,7 @@ class BatchGenerator:
                     jobs[existing["job"]] = None
                     continue
                 if not existing["retryable"]:
-                    complete[request.request_id] = _outcome(existing["outcome"])
+                    complete[request.request_id] = _outcome(existing["outcome"], retryable=False)
                     continue
             # OpenAI Batch requires a single model per input file.
             model = request.model if request.source == "ChatGPT" else ""
@@ -297,8 +297,8 @@ class BatchGenerator:
         if job["state"] != "finished":
             self._collect(db, job)
         return {
-            row["request_id"]: _outcome(row["outcome"])
-            for row in db.execute("SELECT request_id, outcome FROM attempts WHERE job = ?", (job_id,))
+            row["request_id"]: _outcome(row["outcome"], retryable=bool(row["retryable"]))
+            for row in db.execute("SELECT request_id, outcome, retryable FROM attempts WHERE job = ?", (job_id,))
         }
 
     def _collect(self, db: sqlite3.Connection, job: sqlite3.Row) -> None:
@@ -383,6 +383,7 @@ class BatchGenerator:
                 amount = None if cost is None else cost / NANODOLLARS
                 outcome = GenerationFailure(reason, date, amount) if reason else GeneratedText(text, date, amount)
                 record = asdict(outcome)
+                record.pop("retryable", None)  # The attempts.retryable column is authoritative.
                 if reason and text:
                     record["raw_text"] = text
                 db.execute("""
@@ -409,10 +410,11 @@ def _started_at(db: sqlite3.Connection, job_id: str) -> int | None:
     return row["started_at"] if row else None
 
 
-def _outcome(stored: str) -> Outcome:
+def _outcome(stored: str, *, retryable: bool) -> Outcome:
     fields = json.loads(stored)
     fields.pop("raw_text", None)
-    return GeneratedText(**fields) if "text" in fields else GenerationFailure(**fields)
+    fields.pop("retryable", None)
+    return GeneratedText(**fields) if "text" in fields else GenerationFailure(**fields, retryable=retryable)
 
 
 def _batch_chunks(entries: Sequence[Prepared]) -> Iterator[list[Prepared]]:

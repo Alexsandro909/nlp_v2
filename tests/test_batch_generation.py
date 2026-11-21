@@ -85,6 +85,7 @@ class BatchGenerationTests(unittest.TestCase):
                 first, second = synthetic_request(), synthetic_request(index=2)
                 outcomes = generator.generate([first, second])
                 self.assertIsInstance(outcomes[second.request_id], GenerationFailure)
+                self.assertTrue(outcomes[second.request_id].retryable)
                 self.assertEqual(outcomes[second.request_id].cost_usd, None if unknown else 0)
                 with closing(sqlite3.connect(path)) as db:
                     retained = db.execute(
@@ -350,9 +351,25 @@ class BatchGenerationTests(unittest.TestCase):
             request = synthetic_request("claude-sonnet-5-5", "Claude")
             outcome = generator.generate([request])[request.request_id]
             self.assertIsInstance(outcome, GenerationFailure)
+            self.assertTrue(outcome.retryable)
             self.assertEqual(outcome.cost_usd, 0)
             provider.refuse_connection = False
             self.assertIsInstance(generator.generate([request])[request.request_id], GeneratedText)
+
+    def test_charged_truncation_is_final_and_replayed_without_resubmitting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            provider = ClaudeBatchStub()
+            provider.stop_reason = "max_tokens"
+            generator = BatchGenerator(ledger_path=Path(directory) / "ledger", init_ledger=True,
+                                       clients={"Claude": provider})
+            request = synthetic_request("claude-sonnet-5-5", "Claude")
+            for _ in range(2):
+                outcome = generator.generate([request])[request.request_id]
+                self.assertIsInstance(outcome, GenerationFailure)
+                self.assertEqual(outcome.reason, "output reached token limit")
+                self.assertFalse(outcome.retryable)
+                self.assertGreater(outcome.cost_usd, 0)
+            self.assertEqual(len(provider.batches), 1)
 
     def test_cost_from_a_previous_run_counts_against_the_other_provider(self):
         config = GenerationConfig()

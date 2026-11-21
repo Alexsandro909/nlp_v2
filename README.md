@@ -102,10 +102,13 @@ outcome across output directories. Changed requests incur new spend under
 the same cap. The Batch ledger also matches older unhashed entries when
 their settings and provider payload agree.
 
-A `GenerationFailure` means the Generator could not produce text. The build
-raises an error listing the failed request IDs and leaves the output directory
-available for retry. A rejection refers to text that was generated and then
-refused during dataset building.
+A `GenerationFailure` means the Generator could not produce text. If it is
+retryable (the default), the build raises an error listing the failed request
+IDs and leaves the output directory available for retry. A failure with
+`retryable=False` is final, for example a charged response that hit the token
+limit or came back empty: its triplet is excluded as incomplete and the
+manifest records it with reason `generation_failed`. A rejection refers to
+text that was generated and then refused during dataset building.
 
 Incomplete triplets are excluded as a whole, preserving strictly matched classes.
 The frozen dataset records rejection patterns, length tolerance, n-gram settings,

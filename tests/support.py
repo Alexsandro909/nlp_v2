@@ -46,6 +46,7 @@ class ClaudeBatchStub:
         self.interrupt_create = False
         self.interrupt_poll = False
         self.refuse_connection = False
+        self.stop_reason = "end_turn"
         self.messages = SimpleNamespace(batches=self)
 
     def create(self, *, requests):
@@ -80,7 +81,7 @@ class ClaudeBatchStub:
                 "type": "succeeded",
                 "message": {
                     "content": [{"type": "text", "text": self.text}],
-                    "stop_reason": "end_turn",
+                    "stop_reason": self.stop_reason,
                     "usage": {"input_tokens": self.input_tokens, "output_tokens": 20},
                 },
             }

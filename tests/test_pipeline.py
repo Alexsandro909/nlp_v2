@@ -94,7 +94,8 @@ class WalkingSkeletonTests(unittest.TestCase):
         dataset = build_dataset(self.corpora, self.generator, self.config)
         rejected = {f'{e["writing_context_id"]}:{e["source"]}': e["reason"] for e in dataset.rejection_audit}
         self.assertEqual(rejected, {key: value[1] for key, value in examples.items()})
-        self.assertEqual(dataset.rejection_counts, {"meta_text": 1, "length": 2, "overlap": 1})
+        self.assertEqual(dataset.rejection_counts,
+                         {"meta_text": 1, "length": 2, "overlap": 1, "generation_failed": 0})
         self.assertEqual(dataset.incomplete_triplet_count, 4)
         self.assertEqual({row["paragraph_id"] for row in dataset.paragraphs}, {
             f"PELIC:3:{position}:{source}"
@@ -175,6 +176,20 @@ class WalkingSkeletonTests(unittest.TestCase):
         self.assertTrue(set(failed_ids).issubset(self.generator.requests))
         self.assertEqual(len(dataset.paragraphs), 18)
         self.assertEqual(dataset.rejection_audit, ())
+
+    def test_final_generation_failures_exclude_their_triplets(self):
+        self.generator.outputs["PELIC:1:0:Claude"] = GenerationFailure(
+            "output reached token limit", "2026-01-01", 0.0001, retryable=False,
+        )
+        dataset = build_dataset(self.corpora, self.generator, self.config)
+        self.assertEqual(dataset.incomplete_triplet_ids, ("PELIC:1:0",))
+        self.assertEqual(dataset.rejection_counts["generation_failed"], 1)
+        self.assertNotIn("PELIC:1:0", {row["triplet_id"] for row in dataset.paragraphs})
+        self.assertEqual(len(dataset.paragraphs), 15)
+        [entry] = dataset.rejection_audit
+        self.assertEqual((entry["writing_context_id"], entry["source"]), ("PELIC:1:0", "Claude"))
+        self.assertEqual((entry["reason"], entry["cost_usd"]), ("generation_failed", 0.0001))
+        self.assertFalse(entry["accepted"])
 
     def test_invalid_generator_returns_report_the_contract_violation(self):
         request_id = "PELIC:1:0:Claude"

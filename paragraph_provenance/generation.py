@@ -50,6 +50,8 @@ class GenerationFailure:
     reason: str
     date: str
     cost_usd: float | None = None
+    # False when retrying cannot change the outcome, so its triplet is dropped as incomplete.
+    retryable: bool = True
 
 
 class Generator(Protocol):

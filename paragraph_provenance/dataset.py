@@ -157,7 +157,7 @@ def _paragraphs_and_requests(
 
 def _generate(
     generator: Generator, requests: Sequence[GenerationRequest]
-) -> dict[str, GeneratedText]:
+) -> dict[str, GeneratedText | GenerationFailure]:
     if not requests:
         return {}
 
@@ -175,7 +175,10 @@ def _generate(
         if isinstance(outcome, GeneratedText):
             generated[request_id] = outcome
         elif isinstance(outcome, GenerationFailure):
-            failed_ids.append(request_id)
+            if outcome.retryable:
+                failed_ids.append(request_id)
+            else:
+                generated[request_id] = outcome  # Final: its triplet becomes incomplete.
         else:
             raise TypeError(
                 f"Generator outcome for {request_id!r} must be GeneratedText or "
@@ -318,8 +321,11 @@ def build_dataset(
     for request in requests:
         outcome = outcomes[request.request_id]
         context_id = request.writing_context.context_id
-        text = normalize(outcome.text)
-        reason = _rejection_reason(text, human[context_id], request.target_length, config)
+        if isinstance(outcome, GenerationFailure):
+            text, reason = "", "generation_failed"
+        else:
+            text = normalize(outcome.text)
+            reason = _rejection_reason(text, human[context_id], request.target_length, config)
         if reason == "accepted":
             counterparts.setdefault(context_id, []).append((request, text))
         manifest.append(GenerationEntry(
@@ -363,7 +369,7 @@ def build_dataset(
     dataset = FrozenDataset(
         input_hash=input_hash,
         config=settings,
-        rejection_counts={reason: sum(e["reason"] == reason for e in manifest) for reason in ("meta_text", "length", "overlap")},
+        rejection_counts={reason: sum(e["reason"] == reason for e in manifest) for reason in ("meta_text", "length", "overlap", "generation_failed")},
         incomplete_triplet_count=sum(len(counterparts.get(t, [])) != len(AI_SOURCES) for t in human),
         incomplete_triplet_ids=tuple(t for t in human if len(counterparts.get(t, [])) != len(AI_SOURCES)),
         generation_config=generation_config,

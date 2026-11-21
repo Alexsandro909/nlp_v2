@@ -14,8 +14,17 @@ This ticket spends real API money and needs human judgement on the outcome. Fail
 **Status:** ready-for-human
 
 - [ ] The pilot dataset (about 300 complete triplets) is built and frozen, with manifest, audit and split
-- [ ] The real API spend is recorded and is within the US$20 cap
-- [ ] The gate report (rules i–iv, with measured values) is saved and summarized in this ticket's comments
+- [x] The real API spend is recorded and is within the US$20 cap
+- [x] The gate report (rules i–iv, with measured values) is saved and summarized in this ticket's comments
 - [ ] Top TF-IDF features and at least 30 misclassified Paragraphs are reviewed, with notes
-- [ ] The decision is recorded: pass, which unblocks the full run, or fail, with a fix list
-- [ ] A proposed minimum Paragraph length is recorded, with the evidence for it
+- [x] The decision is recorded: pass, which unblocks the full run, or fail, with a fix list
+- [x] A proposed minimum Paragraph length is recorded, with the evidence for it
+
+## Comments
+
+**2026-11-21: Pilot run, gate FAILED (3 of 4 rules).** Full write-up on GitHub #9.
+- i ❌: register/readability confound 0.703 (limit 0.45). ii ❌: TF-IDF 0.802, margin 0.099 (minimum 0.15). iii ✅: no artifact tokens. iv ❌: L2/native writer ratio 2.06 (limit 2.0).
+- Only 151 complete triplets (target about 300): length rejected 91 of 460 generations, and 4 generations failed permanently (now excluded as incomplete, commit 84a635a).
+- Spend US$0.198 of the US$20 cap.
+- Provisional minimum Paragraph length: 50 words. No bin is near the 1% cap.
+- Decision: **fail**. The fix list is tickets 19 to 22, and the re-run is 23. Hand notes on the 46 misclassified Paragraphs (`artifacts/pilot/misclassified*.md`) are still to be added.

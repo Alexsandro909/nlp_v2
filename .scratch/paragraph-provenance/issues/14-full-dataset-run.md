@@ -2,7 +2,7 @@
 
 **What to build:** Once the pilot gate has passed, build the full dataset (on the order of 3,000 Matched triplets) from all training corpora. It uses the same frozen normalization, rejection and split rules and the real Generator, within the remaining US$20 budget. Then train TF-IDF, the confound baselines and the DeBERTa Scorer on it, and fit calibration, the Inconclusive threshold and the minimum length. This ticket spends real money and needs human oversight.
 
-**Blocked by:** 08 (gate must pass)
+**Blocked by:** 08, 23 (gate must pass)
 
 **Status:** ready-for-human
 

@@ -7,6 +7,7 @@ from zipfile import ZipFile
 
 from .corpus import (
     RAW_CORPORA, DocumentMetadata, KnownHumanDocument, document_content_hash, row_collection_date,
+    score_proficiency,
 )
 
 
@@ -50,5 +51,7 @@ def _read_essays(file: TextIO) -> Iterator[KnownHumanDocument]:
             draft_version=None,
             native_control_group=None,
             ell_status=None,
+            # Overall is the 1-5 analytic rubric mean, in half points.
+            proficiency=score_proficiency(row.get("Overall"), basic_max=2.0, advanced_min=4.0),
         )
         yield KnownHumanDocument(content, metadata)

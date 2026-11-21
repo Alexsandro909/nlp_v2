@@ -55,7 +55,8 @@ def _breakdown(rows: Sequence[ParagraphRow], verdicts: Sequence[Source]) -> Brea
         length_bin = "1-49" if length < 50 else "50-99" if length < 100 else "100+"
         groups = [
             ("overall", "all"), ("corpus", corpus), ("cohort", cohort),
-            ("length_bin", length_bin),
+            ("length_bin", length_bin), ("corpus_length_bin", f"{corpus} {length_bin}"),
+            ("proficiency", metadata.get("proficiency") or "unknown"),
         ]
         if corpus == "ICNALE":
             groups.append(("icnale_country", metadata["country"] or ("ENS" if native else "unknown")))

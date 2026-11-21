@@ -2,6 +2,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from .corpus import Proficiency
+
 
 type AISource = Literal["Claude", "ChatGPT"]
 type Source = Literal["Human", "Claude", "ChatGPT"]
@@ -17,6 +19,7 @@ class WritingContext:
     context_id: str
     prompt: str | None
     preceding_paragraphs: tuple[str, ...]
+    proficiency: Proficiency | None = None
 
 
 @dataclass(frozen=True)

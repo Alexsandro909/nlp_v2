@@ -14,6 +14,8 @@ _ESSAY_ID = re.compile(
     r"WE_(CHN|HKG|IDN|JPN|KOR|PAK|PHL|SIN|THA|TWN|ENS)_(PTJ|SMK)0_(\d{3})_"
     r"(A2_0|B1_1|B1_2|B2_0|XX_[123])"
 )
+# CEFR band from the essay ID; ENS writers (XX) are native-speaker university students.
+_LEVELS = {"A2": "basic", "B1": "intermediate", "B2": "advanced", "XX": "advanced"}
 _PROMPTS = {
     "PTJ": "It is important for college students to have a part-time job.",
     "SMK": "Smoking should be completely banned at all the restaurants in the country.",
@@ -69,5 +71,6 @@ def read_icnale(root: Path = RAW_CORPORA / "icnale") -> Iterator[KnownHumanDocum
                 draft_version=None,
                 native_control_group=classification if native else None,
                 ell_status=None,
+                proficiency=_LEVELS[classification[:2]],
             )
             yield KnownHumanDocument(text, metadata)

@@ -144,6 +144,16 @@ temperature. Claude 5.5 uses `"provider-default"` in the manifest. The Claude
 models use low effort with thinking disabled on Haiku, between tools on Sonnet,
 and adaptive on Opus. The GPT models use reasoning effort `none`.
 
+Every prompt also matches the writer's level. Readers map each corpus's own
+measure onto one `proficiency` scale (basic, intermediate, advanced): PELIC
+`level_id` (2 basic, 3-4 intermediate, 5 advanced), the ELLIPSE `Overall`
+rubric score (2.0 or below basic, 4.0 or above advanced), the PERSUADE
+holistic score (1-2 basic, 5-6 advanced) and the ICNALE CEFR band (A2 basic,
+B1 intermediate, B2 and native ENS advanced). The prompt describes that level,
+asks the model to match the vocabulary and sentence length of the writer's
+preceding paragraphs, forbids deliberate mistakes, and states a hard word range
+of ±15% around the target, inside the ±30% rejection rule.
+
 Batch support and pricing were checked on 2026-11-19. Prices below are USD per
 million uncached, short-context input and output tokens. The pools can be
 changed in `GenerationConfig` before the pilot.
@@ -210,8 +220,9 @@ configured, run:
 The command defaults to PELIC, ELLIPSE, PERSUADE and ICNALE under
 corpora/raw/. Use --corpora-root PATH for another corpus directory or
 repeat --corpus NAME to select readers. It samples whole Documents across
-corpora and cohorts with a fixed seed, targeting up to 300 candidate
-triplets before rejection. --target-triplets and --seed control the
+corpora and cohorts with a fixed seed, targeting up to 500 candidate
+triplets before rejection, so that about 300 survive split exclusions and
+rejection. --target-triplets and --seed control the
 sample. Reuse the output directory and ledger when retrying the same inputs.
 The sampler counts only blocks with at least one alphanumeric character after
 normalization. The builder and assessor mark blocks that fail that minimum as
@@ -247,7 +258,8 @@ ADR-0004, PERSUADE uses one essay per assumed writer. Other records without
 a writer ID also fall back to the essay ID. The report gives counts of
 assumed writer trials, one-sided 95% Clopper-Pearson writer bounds, and
 Paragraph-level counts and rates, with
-length bins of 1-49, 50-99 and 100+ words. The native-control cohort includes
+length bins of 1-49, 50-99 and 100+ words, each length bin within each corpus
+(`corpus_length_bin`), and each proficiency level. The native-control cohort includes
 PERSUADE non-ELL and ICNALE ENS writers.
 
 Rule (iv) uses the larger writer rate divided by the smaller. Two zero

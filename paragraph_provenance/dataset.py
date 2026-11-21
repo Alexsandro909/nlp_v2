@@ -145,7 +145,10 @@ def _paragraphs_and_requests(
             if block.not_assessed:
                 continue
             prompt = metadata["prompt"]
-            context = WritingContext(context_id, normalize(prompt) if prompt else None, tuple(preceding))
+            context = WritingContext(
+                context_id, normalize(prompt) if prompt else None, tuple(preceding),
+                metadata.get("proficiency"),
+            )
             for source in AI_SOURCES:
                 requests.append(GenerationRequest(
                     context, len(text.split()), source, models[source],

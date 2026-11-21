@@ -7,7 +7,7 @@ from zipfile import ZipFile
 
 from .corpus import (
     RAW_CORPORA, CorpusRole, DocumentMetadata, KnownHumanDocument, document_content_hash,
-    row_collection_date,
+    row_collection_date, score_proficiency,
 )
 
 
@@ -77,5 +77,7 @@ def _collect_essays(
             draft_version=None,
             native_control_group="non-ELL" if ell_status == "No" else None,
             ell_status=ell_status,
+            # The holistic essay score runs from 1 to 6.
+            proficiency=score_proficiency(row.get("holistic_essay_score"), basic_max=2, advanced_min=5),
         )
         essays[essay_id] = KnownHumanDocument(content, metadata)

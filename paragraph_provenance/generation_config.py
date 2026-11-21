@@ -59,6 +59,13 @@ STYLES: tuple[PromptStyle, ...] = (
     "plain", "undergrad persona", "humanize", "expand-notes", "L2 persona",
 )
 TEMPERATURES = (0.3, 0.7, 1.0)
+LEVEL_GUIDANCE = {
+    "basic": "This student writes at a basic level: short, simple sentences and everyday vocabulary.",
+    "intermediate": "This student writes at an intermediate level: mostly straightforward "
+                    "sentences and common vocabulary, without sophisticated phrasing.",
+    "advanced": "This student writes at an advanced level: varied sentences and a good range "
+                "of vocabulary, like a capable student writer.",
+}
 # ICNALE L2 settings. Multilingual settings have multiple candidate L1s.
 ICNALE_LANGUAGES = (
     ("China", "Mandarin"), ("Indonesia", "Indonesian"), ("Japan", "Japanese"),
@@ -112,9 +119,19 @@ class GenerationConfig:
         context = request.writing_context
         assignment = context.prompt or "(No assignment prompt supplied.)"
         preceding = "\n\n".join(context.preceding_paragraphs) or "(Start of document.)"
+        # Match the writer's level so polish does not separate the Sources (ticket 19).
+        guidance = [LEVEL_GUIDANCE[context.proficiency]] if context.proficiency else []
+        if context.preceding_paragraphs:
+            guidance.append("Match the vocabulary, sentence length and tone of the preceding "
+                            "paragraphs, which this student wrote.")
+        guidance.append("Do not add deliberate mistakes.")
+        # Generated text tends to overshoot, so state a hard range inside the ±30% rule (ticket 20).
+        target = request.target_length
+        low, high = max(1, round(target * 0.85)), max(1, round(target * 1.15))
         return (
-            f"{directions[request.prompt_style]} Continue the writing below in about "
-            f"{request.target_length} words. Return one paragraph of prose only. "
+            f"{directions[request.prompt_style]} {' '.join(guidance)} Continue the writing below "
+            f"in {low} to {high} words, and never more than {high} words. "
+            "Return one paragraph of prose only. "
             "The assignment prompt and preceding paragraphs are context.\n\n"
             f"Assignment prompt:\n{assignment}\n\nPreceding paragraphs:\n{preceding}"
         )

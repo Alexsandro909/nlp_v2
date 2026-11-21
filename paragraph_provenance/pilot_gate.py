@@ -68,7 +68,8 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
     parser.add_argument("--corpora-root", type=Path, default=RAW_CORPORA)
     parser.add_argument("--corpus", choices=tuple(_READERS), action="append", help="Repeat to select corpora.")
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/pilot"))
-    parser.add_argument("--target-triplets", type=int, default=300, help="Cap on candidates before rejection.")
+    # About 60% of candidates end as complete triplets after split exclusions and rejection.
+    parser.add_argument("--target-triplets", type=int, default=500, help="Cap on candidates before rejection.")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--eval-set", choices=(*SPLITS, *EVAL_SLICES), action="append",
                         help="Also report metrics for this named split or slice.")

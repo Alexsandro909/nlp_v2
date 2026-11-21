@@ -141,6 +141,9 @@ class EvaluationTests(unittest.TestCase):
         report = evaluate(StubScorer(scores), dataset, ("test",), DecisionSettings())
         rate = report.false_accusations["test"]["icnale_country"]["JPN"]
         self.assertEqual((rate.writer_trials, rate.paragraph_trials), (299, 300))
+        breakdown = report.false_accusations["test"]
+        self.assertEqual(set(breakdown["corpus_length_bin"]), {"ICNALE 1-49"})
+        self.assertEqual(set(breakdown["proficiency"]), {"unknown"})
         self.assertAlmostEqual(rate.writer_upper_95, 0.00996914679289927)
         self.assertLess(rate.writer_upper_95, 0.01)
 

@@ -173,6 +173,22 @@ class CorpusReaderTests(unittest.TestCase):
         self.assertEqual(native["l1"], "English")
         self.assertEqual(native["native_control_group"], "XX_2")
         self.assertTrue(all(doc["role"] == "eval-only" for doc in documents.values()))
+        self.assertEqual((ptj["proficiency"], native["proficiency"]), ("intermediate", "advanced"))
+
+    def test_corpus_scores_band_into_the_shared_proficiency_scale(self):
+        from paragraph_provenance.corpus import score_proficiency
+        from paragraph_provenance.pelic import _LEVELS
+
+        ellipse = {score: score_proficiency(score, basic_max=2.0, advanced_min=4.0)
+                   for score in ("1.5", "2", "2.5", "3.5", "4", "5")}
+        self.assertEqual(ellipse, {"1.5": "basic", "2": "basic", "2.5": "intermediate",
+                                   "3.5": "intermediate", "4": "advanced", "5": "advanced"})
+        persuade = [score_proficiency(str(score), basic_max=2, advanced_min=5) for score in range(1, 7)]
+        self.assertEqual(persuade, ["basic", "basic", "intermediate", "intermediate", "advanced", "advanced"])
+        for missing in (None, "", " ", "n/a"):
+            self.assertIsNone(score_proficiency(missing, basic_max=2, advanced_min=5))
+        self.assertEqual([_LEVELS[level] for level in "2345"],
+                         ["basic", "intermediate", "intermediate", "advanced"])
 
     def test_icnale_refuses_archive_without_dated_written_essays(self):
         from paragraph_provenance.icnale import read_icnale

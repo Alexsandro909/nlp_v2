@@ -10,6 +10,8 @@ from .text import normalize, segment
 
 RAW_CORPORA = Path(__file__).resolve().parents[1] / "corpora" / "raw"
 type CorpusRole = Literal["train", "native-control", "eval-only"]
+# One scale across corpora, mapped from each corpus's own level or score.
+type Proficiency = Literal["basic", "intermediate", "advanced"]
 _CUTOFF = date(2022, 11, 1)
 _DATE_FIELDS = ("collection_date", "written_date", "created_date", "date")
 
@@ -33,6 +35,7 @@ class DocumentMetadata(TypedDict):
     draft_version: int | None
     native_control_group: str | None  # ICNALE ENS subgroup or PERSUADE non-ELL.
     ell_status: Literal["Yes", "No"] | None
+    proficiency: Proficiency | None
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,15 @@ def document_content_hash(text: str) -> str:
         if not block.not_assessed and (prose := normalize(block.text))
     )
     return sha256(canonical.encode("utf-8")).hexdigest() if canonical else ""
+
+
+def score_proficiency(value: str | None, basic_max: float, advanced_min: float) -> Proficiency | None:
+    """Band a numeric corpus score; None when the score is missing or not a number."""
+    try:
+        score = float((value or "").strip())
+    except ValueError:
+        return None
+    return "basic" if score <= basic_max else "advanced" if score >= advanced_min else "intermediate"
 
 
 def row_collection_date(row: Mapping[str, str | None], document_id: str) -> str | None:

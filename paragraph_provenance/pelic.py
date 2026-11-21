@@ -8,6 +8,11 @@ from .corpus import (
 )
 
 
+# PELIC level_id (README glossary): 2 pre-intermediate (A2/B1), 3 intermediate (B1),
+# 4 upper-intermediate (B1+/B2), 5 advanced (B2+/C1).
+_LEVELS = {"2": "basic", "3": "intermediate", "4": "intermediate", "5": "advanced"}
+
+
 def read_pelic(
     compiled_csv: Path | None = None,
     question_csv: Path | None = None,
@@ -57,5 +62,6 @@ def read_pelic(
                 draft_version=int(row["version"]) if row.get("version") else None,
                 native_control_group=None,
                 ell_status=None,
+                proficiency=_LEVELS.get(row.get("level_id") or ""),
             )
             yield KnownHumanDocument(content, metadata)

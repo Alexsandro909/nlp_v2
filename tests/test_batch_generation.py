@@ -140,6 +140,22 @@ class BatchGenerationTests(unittest.TestCase):
             self.assertIn("Write about libraries.", prompt)
             self.assertIn("The library opens late.", prompt)
 
+    def test_prompt_matches_the_writer_level_and_states_a_hard_word_range(self):
+        config = GenerationConfig()
+        request = synthetic_request()
+        levelled = replace(request, writing_context=replace(request.writing_context, proficiency="basic"))
+        prompt = config.prompt(levelled)
+        self.assertIn("basic level: short, simple sentences", prompt)
+        self.assertIn("preceding paragraphs, which this student wrote", prompt)
+        self.assertIn("Do not add deliberate mistakes.", prompt)
+        self.assertIn("in 17 to 23 words, and never more than 23 words", prompt)
+
+        opening = replace(request, writing_context=replace(request.writing_context, preceding_paragraphs=()))
+        prompt = config.prompt(opening)
+        self.assertNotIn("level:", prompt)
+        self.assertNotIn("which this student wrote", prompt)
+        self.assertIn("(Start of document.)", prompt)
+
     def test_build_dataset_freezes_batch_settings_and_actual_costs(self):
         document = KnownHumanDocument(
             "After the storm, volunteers cleared the footpath so children could walk to "

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 
 # Increment whenever segmentation or normalization changes.
-PREPROCESSING_VERSION = 5
+PREPROCESSING_VERSION = 6
 
 _CORPUS_MARKER = re.compile(r"<(?:/?quote|R|\?|\*|blank)>")
 _LINK_DEFINITION = re.compile(
@@ -23,10 +23,22 @@ class Block:
         return self.kind != "paragraph"
 
 
+# Wrapped lines of a reference entry: retrieval notes, sources, volumes and URLs.
+_CITATION_LINE = re.compile(
+    r"\bRetrieved\b|\bIn:\s|\bvol\.\s*\d|https?://|www\.|\bANON_URL\w*|\.html?\b|\bdoi:|\(n\.d\.\)",
+    re.IGNORECASE,
+)
+
+
 def _reference_entry(line: str) -> bool:
     return bool(re.match(
-        r"^[A-Z][\w'-]+,\s*(?:[A-Z]\.\s*)+.*\b(?:19|20)\d{2}\b", line
-    ) or re.match(r"^[A-Z][\w &.'-]+\.\s*\((?:19|20)\d{2}\)", line))
+        r"^[A-Z][\w'-]+,\s*(?:[A-Z]\.\s*)+.*(?:\b(?:19|20)\d{2}\b|\(n\.d\.\))", line
+    ) or re.match(r"^[A-Z][\w &.'-]+\.\s*\((?:(?:19|20)\d{2}|n\.d\.)\)", line))
+
+
+def _reference_continuation(line: str) -> bool:
+    """Inside a references section: a citation fragment, or a line that does not end a sentence."""
+    return bool(_CITATION_LINE.search(line) or not re.search(r"[.!?][\"')]?$", line))
 
 
 def _title(line: str) -> bool:
@@ -38,19 +50,23 @@ def _title(line: str) -> bool:
 
 def segment(document: str) -> tuple[Block, ...]:
     blocks = []
+    in_references = False
     for line in document.splitlines():
         line = line.strip()
         if not line:
             continue
         if re.fullmatch(r"(?:#{1,6}\s+)?(?:references|bibliography|works cited)\s*:?", line, re.I):
             kind = "heading"
+            in_references = True
         elif (re.match(r"^#{1,6}\s+", line)
               or re.fullmatch(r"(?:introduction|conclusion|appendix)\s*:?", line, re.I)
-              or _title(line)):
+              or (_title(line) and not in_references)):
             kind = "heading"
+            in_references = False
         elif re.match(r"^>\s*", line):
             kind = "block quote"
-        elif _LINK_DEFINITION.fullmatch(line) or _reference_entry(line):
+        elif (_LINK_DEFINITION.fullmatch(line) or _reference_entry(line)
+              or (in_references and _reference_continuation(line))):
             kind = "reference entry"
         elif re.match(r"^(?:[-*+•–—]\s+|\d{1,3}[.)]\s+)", line):
             kind = "bullet item"

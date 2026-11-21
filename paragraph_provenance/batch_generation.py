@@ -61,6 +61,7 @@ class BatchGenerator:
         init_ledger: bool = False,
         clients: Mapping[AISource, Any] | None = None,
         poll_seconds: float = 30,
+        poll_attempts: int = 10,
     ):
         self.config = config or GenerationConfig()
         configured_path = os.environ.get("GENERATION_LEDGER_PATH")
@@ -72,6 +73,7 @@ class BatchGenerator:
         self.clients = {} if clients is None else dict(clients)
         self.use_default_clients = clients is None
         self.poll_seconds = poll_seconds
+        self.poll_attempts = poll_attempts
 
     def assign(self, request: GenerationRequest, *, held_out: bool = False) -> GenerationRequest:
         return self.config.assign(request, held_out=held_out)
@@ -316,10 +318,7 @@ class BatchGenerator:
 
         expected = {item.line["custom_id"] for item in settings}
         try:
-            batch = providers.results(source, client, remote_id, expected)
-            while batch is None:
-                time.sleep(self.poll_seconds)
-                batch = providers.results(source, client, remote_id, expected)
+            batch = self._poll(source, client, remote_id, expected)
             if not batch.rows.keys() <= expected:
                 raise ValueError("Batch results contain unexpected request IDs.")
             outcomes = []
@@ -341,6 +340,23 @@ class BatchGenerator:
             if current["remote_id"] != remote_id:
                 raise RuntimeError("Provider batch attachment changed. Rerun to resume.")
             self._record(db, job_id, outcomes, date=batch.date)
+
+    def _poll(self, source: AISource, client: Any, remote_id: str, expected: set[str]) -> providers.BatchResults:
+        # Clients never retry, so a lost create cannot pay twice. Reading results is safe to retry.
+        failures = 0
+        while True:
+            try:
+                batch = providers.results(source, client, remote_id, expected)
+                failures = 0
+            except Exception as error:
+                failures += 1
+                if failures >= self.poll_attempts:
+                    raise
+                print(f"Reading batch {remote_id} failed ({type(error).__name__}); retrying.", file=sys.stderr)
+                batch = None
+            if batch is not None:
+                return batch
+            time.sleep(self.poll_seconds)
 
     def _submit(
         self, db: sqlite3.Connection, job_id: str, source: AISource, client: Any,

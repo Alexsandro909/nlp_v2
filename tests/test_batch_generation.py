@@ -418,9 +418,10 @@ class BatchGenerationTests(unittest.TestCase):
         provider = ClaudeBatchStub()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "generation.sqlite3"
-            generator = BatchGenerator(ledger_path=path, clients={"Claude": provider}, init_ledger=True)
+            generator = BatchGenerator(ledger_path=path, clients={"Claude": provider},
+                                       init_ledger=True, poll_seconds=0, poll_attempts=3)
             original = generator.generate([first])
-            provider.interrupt_poll = True
+            provider.interrupt_poll = 3
             with self.assertRaisesRegex(RuntimeError, "Rerun to resume"):
                 generator.generate([first, second])
 
@@ -433,6 +434,20 @@ class BatchGenerationTests(unittest.TestCase):
             self.assertEqual(len(provider.batches), 2)
             self.assertEqual(resumed.estimate_cost([first, second]), 0)
             self.assertNotIn("temperature", provider.batches[0][0]["params"])
+
+    def test_brief_polling_outage_is_retried_without_resubmitting(self):
+        context = WritingContext("synthetic:1:0", "Write about libraries.", ())
+        request = GenerationRequest(context, 20, "Claude", "claude-sonnet-5-5", "plain", 0.5,
+                                    "synthetic:1:0:Claude")
+        provider = ClaudeBatchStub()
+        provider.interrupt_poll = 2
+        with tempfile.TemporaryDirectory() as directory, redirect_stderr(StringIO()):
+            generator = BatchGenerator(ledger_path=Path(directory) / "generation.sqlite3",
+                                       clients={"Claude": provider}, init_ledger=True,
+                                       poll_seconds=0, poll_attempts=3)
+            returned = generator.generate([request])
+        self.assertEqual(returned[request.request_id].text, "The library lends gardening tools.")
+        self.assertEqual(len(provider.batches), 1)
 
     def test_refuses_over_cap_before_contacting_either_provider(self):
         context = WritingContext("synthetic:1:0", "Write about libraries.", ())

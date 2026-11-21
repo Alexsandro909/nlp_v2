@@ -60,7 +60,7 @@ class ClaudeBatchStub:
 
     def retrieve(self, batch_id):
         if self.interrupt_poll:
-            self.interrupt_poll = False
+            self.interrupt_poll -= 1
             raise ConnectionError("Synthetic polling interruption")
         return SimpleNamespace(
             id=batch_id, processing_status="ended",

@@ -98,6 +98,34 @@ def results(
     return BatchResults(rows, date.isoformat(), missing_uncharged=job.status == "failed" or billable_present)
 
 
+def cancel(source: AISource, client: Any, batch_id: str) -> None:
+    if source == "Claude":
+        client.messages.batches.cancel(batch_id)
+    else:
+        client.batches.cancel(batch_id)
+
+
+class DirectRequestError(Exception):
+    """A direct request may succeed if tried again (connection, rate limit or server error)."""
+
+
+def send_direct(client: Any, line: Payload) -> Payload:
+    """Send one stored OpenAI batch line to the regular API and shape the reply like a batch row."""
+    from openai import APIStatusError
+
+    try:
+        response = client.chat.completions.create(**line["body"])
+    except APIStatusError as exc:
+        if exc.status_code == 429 or exc.status_code >= 500:
+            raise DirectRequestError(f"HTTP {exc.status_code}") from None
+        body = {"error": {"message": exc.message, "code": None}}
+        return {"custom_id": line["custom_id"], "response": {"status_code": exc.status_code, "body": body}}
+    except Exception as exc:
+        raise DirectRequestError(type(exc).__name__) from None
+    body = response.model_dump(mode="json")
+    return {"custom_id": line["custom_id"], "response": {"status_code": 200, "body": body}}
+
+
 def default_client(source: AISource) -> Any:
     # Retrying a create after a lost response can create a second paid batch.
     if source == "Claude":

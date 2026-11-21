@@ -74,6 +74,29 @@ class BatchGenerationTests(unittest.TestCase):
             self.assertEqual(provider.sent[0]["body"]["temperature"], 0.5)
             self.assertEqual(len(provider.jobs), 1)
 
+    def test_slow_openai_batch_is_cancelled_and_completed_directly_at_the_standard_price(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stderr(StringIO()):
+            provider = OpenAIBatchStub()
+            provider.hold, provider.finish_before_cancel, provider.poll_outage = True, 1, True
+            path = Path(directory) / "ledger"
+            generator = BatchGenerator(ledger_path=path, init_ledger=True, clients={"ChatGPT": provider},
+                                       poll_seconds=0, poll_attempts=1)
+            requests = [synthetic_request(index=index) for index in (1, 2, 3)]
+            with self.assertRaisesRegex(RuntimeError, "Rerun to resume"):
+                generator.generate(requests)
+            with closing(sqlite3.connect(path)) as db:
+                (job_id,) = db.execute("SELECT id FROM jobs").fetchone()
+
+            generator.complete_directly(job_id)
+            self.assertEqual(provider.jobs["batch_1"].status, "cancelled")
+            self.assertEqual(provider.direct, [line["body"] for line in provider.sent[1:]])
+            outcomes = generator.generate(requests)
+            self.assertEqual(len(provider.jobs), 1)
+            self.assertTrue(all(isinstance(outcomes[request.request_id], GeneratedText) for request in requests))
+            # Batch rates for the row the batch finished, twice those rates for the two sent directly.
+            self.assertEqual([outcomes[request.request_id].cost_usd for request in requests],
+                             [0.0000131, 0.0000262, 0.0000262])
+
     def test_missing_openai_rows_can_retry_with_known_or_unknown_prior_charge(self):
         for unknown, later_confirmed in ((False, False), (True, False), (True, True)):
             with self.subTest(unknown=unknown, later_confirmed=later_confirmed), tempfile.TemporaryDirectory() as directory:

@@ -6,6 +6,7 @@ import sys
 import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,6 +18,8 @@ from .generation_config import GenerationConfig
 from .generation_ledger import InvalidLedger, NANODOLLARS, SPEND_CAP, connect
 
 MISSING_RESULT = "provider returned no result"
+# Batch is half the standard price, so a direct request costs twice the stored Batch rates.
+DIRECT_PRICE_MULTIPLIER = 2
 type Outcome = GeneratedText | GenerationFailure
 
 
@@ -279,6 +282,68 @@ class BatchGenerator:
                 raise ValueError(f"Remote batch {matched} may match. Use resume_submission to validate it.")
             self._record(db, job_id, [(entry, ("", "submission abandoned", 0)) for entry in entries])
 
+    def complete_directly(self, job_id: str, *, workers: int = 8) -> None:
+        """Cancel a slow OpenAI batch and send its unfinished requests through the regular API.
+
+        Results the batch already produced are kept at the Batch price. The rest are sent
+        unchanged under the same request IDs and recorded at the standard price.
+        """
+        with connect(self.ledger_path) as db:
+            job, entries = self._unresolved(db, job_id)
+            source = cast(AISource, job["source"])
+            if source != "ChatGPT" or job["state"] != "submitted":
+                raise ValueError("Only a submitted OpenAI batch can be completed directly.")
+            remote_id = job["remote_id"]
+            client = self._client(source)
+            settings = [StoredSettings.load(entry["settings"]) for entry in entries]
+            expected = {item.line["custom_id"] for item in settings}
+            try:
+                providers.cancel(source, client, remote_id)
+            except Exception as error:
+                # A batch that already ended cannot be cancelled; its results are read below.
+                print(f"Cancelling batch {remote_id} failed ({type(error).__name__}); "
+                      "waiting for it to end.", file=sys.stderr, flush=True)
+            batch = self._poll(source, client, remote_id, expected)
+            if not batch.rows.keys() <= expected:
+                raise ValueError("Batch results contain unexpected request IDs.")
+            outcomes, resend = [], []
+            for entry, item in zip(entries, settings, strict=True):
+                row = batch.rows.get(item.line["custom_id"])
+                if row is None and not batch.missing_uncharged:
+                    raise ValueError("The batch may have charged for results it did not return. "
+                                     "Rerun the pilot to read them later.")
+                result = None if row is None else providers.read_result(source, row, item.rates)
+                if result is None or (result[1] and result[2] == 0):
+                    resend.append((entry, item))
+                else:
+                    outcomes.append((entry, result))
+            print(f"Batch {remote_id} kept {len(outcomes)} results; sending {len(resend)} "
+                  "requests directly.", file=sys.stderr, flush=True)
+            with ThreadPoolExecutor(workers) as pool:
+                direct = list(pool.map(lambda pair: self._direct(client, pair[1]), resend))
+            outcomes.extend((entry, result) for (entry, _), result in zip(resend, direct, strict=True))
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                current = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+                if current["state"] != "submitted" or current["remote_id"] != remote_id:
+                    raise RuntimeError("The batch changed while it was completed directly.")
+                self._record(db, job_id, outcomes)
+        failed = sum(bool(reason) for _, (_, reason, _) in outcomes)
+        cost = sum(result[2] or 0 for _, result in outcomes) / NANODOLLARS
+        print(f"Recorded {len(outcomes)} outcomes ({failed} failures), {cost:.6f} USD.",
+              file=sys.stderr, flush=True)
+
+    def _direct(self, client: Any, item: StoredSettings, attempts: int = 5) -> providers.Result:
+        rates = [rate * DIRECT_PRICE_MULTIPLIER for rate in item.rates]
+        for attempt in range(attempts):
+            try:
+                return providers.read_result("ChatGPT", providers.send_direct(client, item.line), rates)
+            except providers.DirectRequestError as error:
+                reason = f"direct request failed ({error})"
+                time.sleep(min(self.poll_seconds, 2 ** attempt))
+        # A lost reply is rare and costs a fraction of a cent; the request can be generated again.
+        return "", reason, 0
+
     @staticmethod
     def _unresolved(db: sqlite3.Connection, job_id: str) -> tuple[sqlite3.Row, list[sqlite3.Row]]:
         job = db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -457,6 +522,8 @@ def main() -> None:
     action.add_argument("--init-ledger", action="store_true")
     action.add_argument("--abandon-submission", metavar="LOCAL_JOB_ID")
     action.add_argument("--resume-submission", nargs=2, metavar=("LOCAL_JOB_ID", "PROVIDER_BATCH_ID"))
+    action.add_argument("--complete-directly", metavar="LOCAL_JOB_ID",
+                        help="Cancel a slow OpenAI batch and send its unfinished requests directly.")
     args = parser.parse_args()
     try:
         generator = BatchGenerator(ledger_path=args.ledger, init_ledger=args.init_ledger)
@@ -464,6 +531,8 @@ def main() -> None:
             generator.abandon_submission(args.abandon_submission)
         elif args.resume_submission:
             generator.resume_submission(*args.resume_submission)
+        elif args.complete_directly:
+            generator.complete_directly(args.complete_directly)
     except (InvalidLedger, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
     except Exception:

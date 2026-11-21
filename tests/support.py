@@ -93,8 +93,15 @@ class ClaudeBatchStub:
 
 class OpenAIBatchStub:
     def __init__(self):
-        self.batches = SimpleNamespace(create=self.create_batch, retrieve=self.jobs_get, list=self.list_jobs)
+        self.batches = SimpleNamespace(create=self.create_batch, retrieve=self.jobs_get, list=self.list_jobs,
+                                       cancel=self.cancel_batch)
         self.files = SimpleNamespace(create=self.create_file, content=self.file_content)
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create_completion))
+        self.hold = False  # Leave new batches in progress until cancelled.
+        self.finish_before_cancel = 0
+        self.poll_outage = False
+        self.planned = {}
+        self.direct = []
         self.jobs = {}
         self.contents = {}
         self.sent = []
@@ -118,21 +125,15 @@ class OpenAIBatchStub:
         job_id = f"batch_{len(self.jobs) + 1}"
         output_id = f"{job_id}_output"
         processed = requests[:-1] if self.skip_last else requests
-        self.contents[output_id] = "\n".join(json.dumps({
-            "custom_id": request["custom_id"],
-            "response": {"status_code": 200, "body": {
-                "usage": {
-                    "prompt_tokens": 120, "completion_tokens": 30,
-                    "prompt_tokens_details": {"cached_tokens": 20, "cache_write_tokens": 40},
-                },
-                "choices": [{"finish_reason": "stop", "message": {
-                    "content": "Library workshops teach neighbours to repair broken appliances, "
-                               "which saves money and gives them a reason to meet regularly.",
-                }}],
-            }},
-        }) for request in processed)
+        lines = [json.dumps({"custom_id": request["custom_id"],
+                             "response": {"status_code": 200, "body": self.body()}})
+                 for request in processed]
+        if self.hold:
+            self.planned[job_id] = lines
+            lines = []
+        self.contents[output_id] = "\n".join(lines)
         job = SimpleNamespace(
-            id=job_id, status="expired" if self.skip_last else "completed",
+            id=job_id, status="in_progress" if self.hold else "expired" if self.skip_last else "completed",
             metadata=metadata, endpoint=endpoint, input_file_id=input_file_id,
             output_file_id=output_id, error_file_id=None,
             request_counts=SimpleNamespace(
@@ -146,8 +147,36 @@ class OpenAIBatchStub:
             raise ConnectionError("Synthetic lost create response")
         return job
 
+    @staticmethod
+    def body():
+        return {
+            "usage": {
+                "prompt_tokens": 120, "completion_tokens": 30,
+                "prompt_tokens_details": {"cached_tokens": 20, "cache_write_tokens": 40},
+            },
+            "choices": [{"finish_reason": "stop", "message": {
+                "content": "Library workshops teach neighbours to repair broken appliances, "
+                           "which saves money and gives them a reason to meet regularly.",
+            }}],
+        }
+
     def jobs_get(self, batch_id):
-        return self.jobs[batch_id]
+        job = self.jobs[batch_id]
+        if self.poll_outage and job.status == "in_progress":
+            raise ConnectionError("Synthetic polling interruption")
+        return job
+
+    def cancel_batch(self, batch_id):
+        job = self.jobs[batch_id]
+        kept = self.planned.pop(batch_id, [])[:self.finish_before_cancel]
+        self.contents[job.output_file_id] = "\n".join(kept)
+        job.status, job.cancelled_at, job.completed_at = "cancelled", 1_800_000_100, None
+        job.request_counts.completed = len(kept)
+        return job
+
+    def create_completion(self, **body):
+        self.direct.append(body)
+        return SimpleNamespace(model_dump=lambda *, mode: self.body())
 
     def list_jobs(self):
         return list(self.jobs.values())

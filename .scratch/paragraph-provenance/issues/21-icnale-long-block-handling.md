@@ -7,7 +7,15 @@
 
 **Blocked by:** 08
 
-**Status:** needs-triage
+**Status:** resolved
 
-- [ ] The choice is recorded with its reason
+- [x] The choice is recorded with its reason
 - [ ] ICNALE Paragraph lengths in the eval-only slice match the training length distribution, or are reported in a separate bin
+
+## Answer
+
+**2026-11-21: Keep ICNALE essays whole (agreed with the user).**
+- ICNALE essays have no paragraph breaks at all: each is one line of 179–330 words. Splitting at sentence boundaries would invent Paragraphs that do not exist.
+- Their median of 208 words falls inside the training range, where the 90th percentile is 233 words.
+- The misclassification review points to writing style and first-person opinion writing as the cause, not segmentation, so ticket 19 is the likelier fix.
+- Built: the false-accusation report adds a `corpus_length_bin` breakdown (for example `ICNALE 100+`), so ticket 23 can compare ICNALE against training Paragraphs of the same length.

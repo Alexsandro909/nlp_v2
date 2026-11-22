@@ -117,6 +117,16 @@ per-rule rejection counts and the number of incomplete triplets.
 By default, generated length must be within +/-30% of the target, and trigram
 overlap above 0.8 is rejected.
 
+With `candidates_per_request` above 1 (pilot flag `--candidates-per-request`),
+each counterpart is requested that many times with the same model, Prompt style,
+temperature and prompt. Of the candidates that pass the rejection rules, the one
+closest to the Human Paragraph in the register/readability features is kept.
+Each feature is scaled by its spread across the build's Human Paragraphs. The
+manifest records every candidate with `candidate` and, if it passed,
+`register_distance`. Passing candidates that were not kept have reason
+`not_selected` and are not counted as rejections. A triplet is incomplete only
+if no candidate passes.
+
 ## Batch generation
 
 Pass `BatchGenerator(GenerationConfig(seed=42), ledger_path=shared_path)` to

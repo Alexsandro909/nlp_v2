@@ -33,6 +33,8 @@ class GenerationRequest:
     request_id: str
     # Words per sentence in the Human Paragraph, so counterparts match its sentence shape (ticket 25).
     target_sentence_lengths: tuple[int, ...] = ()
+    # Which of the n identical requests this is, for best-of-n selection (ticket 31).
+    candidate: int = 0
 
     @property
     def base_request_id(self) -> str:

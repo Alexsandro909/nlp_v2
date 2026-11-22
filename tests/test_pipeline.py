@@ -111,6 +111,49 @@ class WalkingSkeletonTests(unittest.TestCase):
         self.assertEqual(dataset.config["incomplete_triplet_rule"], "exclude")
         self.assertEqual(build_dataset(self.corpora, ScriptedGenerator({}), self.config), dataset)
 
+    def test_best_of_n_keeps_the_passing_candidate_closest_in_register(self):
+        config = replace(self.config, candidates_per_request=3)
+        self.generator.outputs.update({
+            # Human: "We mended the wooden fence." Candidate 0 is the default Claude text.
+            "PELIC:1:0:Claude:1": GeneratedText("We repaired the garden gate.", "2026-01-01"),
+            "PELIC:1:0:Claude:2": GeneratedText("Sure! We mended the gate.", "2026-01-01"),
+            # One failing candidate does not sink the triplet when another passes.
+            "PELIC:1:1:Claude": GeneratedText("Too short", "2026-01-01"),
+            "PELIC:1:1:Claude:1": GeneratedText("The damaged boards needed replacing.", "2026-01-01"),
+            "PELIC:1:1:Claude:2": GeneratedText("Too short", "2026-01-01"),
+        })
+        dataset = build_dataset(self.corpora, self.generator, config)
+
+        self.assertEqual(len(dataset.generation_manifest), 36)
+        self.assertEqual(dataset.incomplete_triplet_count, 0)
+        self.assertEqual(len(dataset.paragraphs), 18)
+        texts = {row["paragraph_id"]: row["text"] for row in dataset.paragraphs}
+        self.assertEqual(texts["PELIC:1:0:Claude"], "We repaired the garden gate.")
+        self.assertEqual(texts["PELIC:1:1:Claude"], "The damaged boards needed replacing.")
+
+        entries = sorted((e for e in dataset.generation_manifest
+                          if e["writing_context_id"] == "PELIC:1:0" and e["source"] == "Claude"),
+                         key=lambda e: e["candidate"])
+        self.assertEqual([(e["candidate"], e["reason"], e["accepted"]) for e in entries],
+                         [(0, "not_selected", False), (1, "accepted", True), (2, "meta_text", False)])
+        self.assertLess(entries[1]["register_distance"], entries[0]["register_distance"])
+        self.assertNotIn("register_distance", entries[2])
+        # Candidates differ only by index, so selection cannot shift the model or style mix.
+        self.assertEqual(len({e["request_id"] for e in entries}), 3)
+        self.assertEqual(len({(e["model"], e["prompt_style"], e["temperature"]) for e in entries}), 1)
+        # A candidate that passed but lost is not a rejection.
+        self.assertEqual(dataset.rejection_counts,
+                         {"meta_text": 1, "length": 2, "overlap": 0, "generation_failed": 0})
+        self.assertEqual({e["reason"] for e in dataset.rejection_audit}, {"meta_text", "length"})
+        self.assertEqual(dataset.config["candidates_per_request"], 3)
+        self.assertEqual(build_dataset(self.corpora, ScriptedGenerator({}), config), dataset)
+
+    def test_single_candidate_builds_record_no_selection(self):
+        dataset = build_dataset(self.corpora, self.generator, self.config)
+        self.assertNotIn("candidates_per_request", dataset.config)
+        self.assertTrue(all("candidate" not in e and "register_distance" not in e
+                            for e in dataset.generation_manifest))
+
     def test_placeholder_sign_offs_are_trimmed_and_other_placeholders_rejected(self):
         cases = [
             ("The old boards were replaced. Sincerely, [Your Name]", "accepted", True),

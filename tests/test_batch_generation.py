@@ -247,6 +247,22 @@ class BatchGenerationTests(unittest.TestCase):
             self.assertFalse(model["temperature"])
             self.assertTrue(model["documentation"].startswith("https://"))
 
+            # Best-of-n candidates get one assignment and distinct provider request IDs.
+            best = build_dataset([[document]], generator,
+                                 DatasetConfig(root / "best-of-3", candidates_per_request=3))
+            for source in ("Claude", "ChatGPT"):
+                entries = [e for e in best.generation_manifest if e["source"] == source]
+                self.assertEqual(sorted(e["candidate"] for e in entries), [0, 1, 2])
+                self.assertEqual(len({e["request_id"] for e in entries}), 3)
+                self.assertEqual(len({(e["model"], e["prompt_style"], e["temperature"])
+                                      for e in entries}), 1)
+            with closing(sqlite3.connect(root / "ledger")) as db:
+                custom_ids = [json.loads(settings)[1]["custom_id"]
+                              for (settings,) in db.execute("SELECT settings FROM attempts")]
+            # Candidate 0 is the same request as the single-candidate build, so the ledger reuses it.
+            self.assertEqual(len(custom_ids), 6)
+            self.assertEqual(len(set(custom_ids)), 6)
+
     def test_dataset_rebuild_reuses_equivalent_ledger_requests_and_submits_changed_context(self):
         from tests.test_grouped_splits import essay
 

@@ -2,6 +2,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+
 
 # Increment whenever segmentation or normalization changes.
 PREPROCESSING_VERSION = 6
@@ -103,6 +105,25 @@ def normalize(text: str) -> str:
 def sentence_lengths(text: str) -> tuple[int, ...]:
     """Word count of each sentence, splitting at runs of . ! or ?"""
     return tuple(len(part.split()) for part in re.split(r"[.!?]+", text) if part.strip())
+
+
+def register_features(text: str) -> dict[str, float]:
+    """Register/readability features: what the register confound baseline sees, and what
+    best-of-n selection matches against the Human Paragraph (ticket 31)."""
+    words = re.findall(r"\b\w+\b", text.lower())
+    count = max(1, len(words))
+    lengths = sentence_lengths(text)
+    sentence_count = max(1, len(lengths))
+    mean = sum(lengths) / sentence_count
+    characters_per_word = sum(map(len, words)) / count
+    return {
+        "mean_sentence_length": mean,
+        "sentence_length_variance": sum((length - mean)**2 for length in lengths) / sentence_count,
+        "type_token_ratio": len(set(words)) / count,
+        "function_word_ratio": sum(word in ENGLISH_STOP_WORDS for word in words) / count,
+        "characters_per_word": characters_per_word,
+        "automated_readability_index": 4.71 * characters_per_word + 0.5 * mean - 21.43,
+    }
 
 
 def has_word(text: str) -> bool:

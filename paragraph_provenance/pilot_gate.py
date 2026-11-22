@@ -80,9 +80,14 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
     parser.add_argument("--held-out-model-triplets", type=int,
                         help="Reserve this many test triplets for the held-out model pair. "
                              "Defaults to 33 with --eval-set unseen-model.")
+    parser.add_argument("--candidates-per-request", type=int, default=1,
+                        help="Generate this many candidates per counterpart and keep the one closest "
+                             "in register to its Human Paragraph.")
     args = parser.parse_args(argv)
     if args.target_triplets < 1:
         parser.error("--target-triplets must be positive")
+    if args.candidates_per_request < 1:
+        parser.error("--candidates-per-request must be positive")
     roots = {name: args.corpora_root / name for name in dict.fromkeys(args.corpus or _READERS)}
     requested: tuple[EvalSet, ...] = tuple(dict.fromkeys(args.eval_set or ()))
     if args.held_out_corpus is None and "unseen-corpus" in requested:
@@ -136,6 +141,7 @@ def main(argv: Sequence[str] | None = None, *, generator: Generator | None = Non
         config = DatasetConfig(
             args.output_dir, held_out_corpus=held_out_corpus,
             held_out_discipline=args.held_out_discipline, held_out_model_triplets=model_count,
+            candidates_per_request=args.candidates_per_request,
         )
         dataset = build_dataset(
             (selected,), generator, config,

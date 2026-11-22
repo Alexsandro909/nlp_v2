@@ -1,9 +1,7 @@
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from sklearn.feature_extraction import DictVectorizer
-from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -11,28 +9,11 @@ from sklearn.preprocessing import StandardScaler
 from .dataset import FrozenDataset, ParagraphRow
 from .generation import SOURCES
 from .scoring import ParagraphScore, Scorer, source_scores
-from .text import sentence_lengths
+from .text import register_features
 
 
 def _length(text: str) -> dict[str, int]:
     return {"words": len(text.split())}
-
-
-def _register_readability(text: str) -> dict[str, float]:
-    words = re.findall(r"\b\w+\b", text.lower())
-    count = max(1, len(words))
-    lengths = sentence_lengths(text)
-    sentence_count = max(1, len(lengths))
-    mean = sum(lengths) / sentence_count
-    characters_per_word = sum(map(len, words)) / count
-    return {
-        "mean_sentence_length": mean,
-        "sentence_length_variance": sum((length - mean)**2 for length in lengths) / sentence_count,
-        "type_token_ratio": len(set(words)) / count,
-        "function_word_ratio": sum(word in ENGLISH_STOP_WORDS for word in words) / count,
-        "characters_per_word": characters_per_word,
-        "automated_readability_index": 4.71 * characters_per_word + 0.5 * mean - 21.43,
-    }
 
 
 def _topic(row: ParagraphRow) -> dict[str, str]:
@@ -43,7 +24,7 @@ def _topic(row: ParagraphRow) -> dict[str, str]:
     }
 
 
-_TEXT_FEATURES = {"length": _length, "register_readability": _register_readability}
+_TEXT_FEATURES = {"length": _length, "register_readability": register_features}
 CONFOUND_NAMES = (*_TEXT_FEATURES, "topic")
 _TOPIC_DEFAULT = {"intercept": 1}
 

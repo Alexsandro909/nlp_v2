@@ -53,3 +53,7 @@
 1. **Best-of-n selection:** generate 3 candidates per request and keep the one whose register features are closest to its Human Paragraph. This is data matching like length matching. It costs about 3× (about US$0.80 per pilot).
 2. **Allow the student's punctuation habits:** let the prompt copy run-ons and comma splices when the student's own preceding Paragraphs have them. This relaxes the "no deliberate mistakes" decision from 19.
 3. Both.
+
+## Comments
+
+**2026-11-22: Decision.** Option 1, best-of-n selection. It is built in 31 and measured in pilot 4 (32). Option 2 was not chosen, so the "no deliberate mistakes" decision from 19 stands.

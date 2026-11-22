@@ -1,11 +1,13 @@
 import hashlib
 import json
+import math
 import os
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from random import Random
+from statistics import pstdev
 from tempfile import NamedTemporaryFile
 from typing import Any, NotRequired, TypedDict
 
@@ -15,7 +17,9 @@ from .generation import (
     Generator, PromptStyle, Source, Temperature, WritingContext,
 )
 from .splits import EssayKey, EvalSet, EvalSlice, Split, essay_key, split_essays
-from .text import PREPROCESSING_VERSION, has_word, normalize, prepare_blocks, sentence_lengths
+from .text import (
+    PREPROCESSING_VERSION, has_word, normalize, prepare_blocks, register_features, sentence_lengths,
+)
 
 
 class ParagraphRow(TypedDict):
@@ -47,6 +51,10 @@ class GenerationEntry(TypedDict):
     accepted: bool
     reason: str
     trimmed_sign_off: NotRequired[bool]
+    # Best-of-n selection (ticket 31): which candidate this is, and for one that passed the
+    # rejection rules, its register distance from the Human Paragraph.
+    candidate: NotRequired[int]
+    register_distance: NotRequired[float]
 
 
 @dataclass(frozen=True)
@@ -70,6 +78,9 @@ class DatasetConfig:
     # Paragraph ending "Sincerely, [Your Name]" is trimmed to match, not rejected (ticket 28).
     sign_off_pattern: str = rf"(?i)\s*(?:\b(?:{_CLOSING})\b[,.:!]?\s*)?{_PLACEHOLDER}\s*$"
     incomplete_triplet_rule: str = "exclude"
+    # Identical requests per counterpart. Of those passing the rejection rules, the one whose
+    # register features are closest to the Human Paragraph is kept (ticket 31).
+    candidates_per_request: int = 1
     split_seed: int = 0
     held_out_corpus: str | None = None
     held_out_discipline: str | None = None
@@ -161,11 +172,14 @@ def _paragraphs_and_requests(
                 metadata.get("proficiency"),
             )
             for source in AI_SOURCES:
-                requests.append(GenerationRequest(
-                    context, len(text.split()), source, models[source],
-                    config.prompt_style, config.temperature, f"{context_id}:{source}",
-                    sentence_lengths(text),
-                ))
+                # Candidates share the request ID until finalized, so they get the same model,
+                # Prompt style and temperature; only the candidate index tells them apart.
+                for candidate in range(config.candidates_per_request):
+                    requests.append(GenerationRequest(
+                        context, len(text.split()), source, models[source],
+                        config.prompt_style, config.temperature, f"{context_id}:{source}",
+                        sentence_lengths(text), candidate,
+                    ))
             preceding.append(text)
     return paragraphs, requests
 
@@ -272,6 +286,8 @@ def build_dataset(
 
     settings = asdict(config)
     del settings["output_dir"]
+    if config.candidates_per_request == 1:
+        del settings["candidates_per_request"]  # Keeps freezes from before ticket 31 loadable.
     get_fingerprint = getattr(generator, "fingerprint", None)
     generation_config = get_fingerprint() if callable(get_fingerprint) else None
     if generation_config is not None:
@@ -288,7 +304,7 @@ def build_dataset(
         _require_eval_sets(required_eval_sets, {name for name in required_eval_sets if dataset.paragraphs_for(name)})
         return dataset
 
-    if config.incomplete_triplet_rule != "exclude" or not 0 <= config.length_tolerance <= 1 or not 0 <= config.overlap_threshold <= 1 or config.overlap_ngram_size < 1:
+    if config.incomplete_triplet_rule != "exclude" or not 0 <= config.length_tolerance <= 1 or not 0 <= config.overlap_threshold <= 1 or config.overlap_ngram_size < 1 or config.candidates_per_request < 1:
         raise ValueError("Invalid rejection configuration.")
     model_count = config.held_out_model_triplets
     if model_count < 0:
@@ -331,8 +347,11 @@ def build_dataset(
     outcomes = _generate(generator, requests)
 
     human = {p["triplet_id"]: p["text"] for p in paragraphs if p["triplet_id"]}
+    best_of_n = config.candidates_per_request > 1
+    distance = _register_distance(human.values())
     manifest = []
-    counterparts: dict[str, list[tuple[GenerationRequest, str]]] = {}
+    selected: dict[tuple[str, AISource], tuple[float, int]] = {}
+    checked: list[tuple[GenerationRequest, str, str, float | None]] = []
     for request in requests:
         outcome = outcomes[request.request_id]
         context_id = request.writing_context.context_id
@@ -344,9 +363,13 @@ def build_dataset(
             trimmed = raw != outcome.text
             text = normalize(raw)
             reason = _rejection_reason(text, human[context_id], request.target_length, config)
-        if reason == "accepted":
-            counterparts.setdefault(context_id, []).append((request, text))
-        manifest.append(GenerationEntry(
+        score = distance(text, human[context_id]) if best_of_n and reason == "accepted" else None
+        if score is not None:
+            key = (context_id, request.source)
+            # Closest register wins; the lower candidate index breaks ties.
+            selected[key] = min(selected.get(key, (score, len(checked))), (score, len(checked)))
+        checked.append((request, text, reason, score))
+        entry = GenerationEntry(
             request_id=request.request_id,
             writing_context_id=context_id,
             source=request.source,
@@ -358,7 +381,24 @@ def build_dataset(
             accepted=reason == "accepted",
             reason=reason,
             trimmed_sign_off=trimmed,
-        ))
+        )
+        if best_of_n:
+            entry["candidate"] = request.candidate
+            if score is not None:
+                entry["register_distance"] = score
+        manifest.append(entry)
+
+    kept = {index for _, index in selected.values()}
+    counterparts: dict[str, list[tuple[GenerationRequest, str]]] = {}
+    for index, (request, text, reason, _) in enumerate(checked):
+        if reason != "accepted":
+            continue
+        if best_of_n and index not in kept:
+            # Passed every rule but another candidate was closer; not a rejection.
+            manifest[index]["accepted"] = False
+            manifest[index]["reason"] = "not_selected"
+            continue
+        counterparts.setdefault(request.writing_context.context_id, []).append((request, text))
 
     rows = []
     for paragraph in paragraphs:
@@ -394,7 +434,9 @@ def build_dataset(
         generation_config=generation_config,
         paragraphs=tuple(rows),
         generation_manifest=tuple(manifest),
-        rejection_audit=tuple(entry for entry in manifest if not entry["accepted"]),
+        rejection_audit=tuple(
+            entry for entry in manifest if not entry["accepted"] and entry["reason"] != "not_selected"
+        ),
         split_manifest={
             row["paragraph_id"]: essay_splits.assignments[
                 row["metadata"]["corpus"], row["metadata"]["essay_id"]
@@ -435,6 +477,22 @@ def _load_matching(output_dir: Path, input_hash: str) -> FrozenDataset:
     if dataset.input_hash != input_hash:
         raise ValueError("Dataset inputs changed. Choose a new output directory.")
     return dataset
+
+
+def _register_distance(human_texts: Iterable[str]):
+    """Distance in register features, each scaled by its spread across these Human Paragraphs.
+
+    It uses the same features as the register/readability confound baseline, weighted equally,
+    so selection matches register the way the length rule matches length (ticket 31).
+    """
+    features = [register_features(text) for text in human_texts]
+    spread = {name: pstdev(row[name] for row in features) for name in features[0]} if features else {}
+    scale = {name: value for name, value in spread.items() if value > 0}
+
+    def distance(generated: str, human: str) -> float:
+        a, b = register_features(generated), register_features(human)
+        return math.sqrt(sum(((a[name] - b[name]) / value) ** 2 for name, value in scale.items()))
+    return distance
 
 
 def _rejection_reason(text: str, human: str, target: int, config: DatasetConfig) -> str:

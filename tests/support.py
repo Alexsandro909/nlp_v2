@@ -24,10 +24,16 @@ class ScriptedGenerator:
     def generate(
         self, requests: Sequence[GenerationRequest]
     ) -> Mapping[str, GeneratedText | GenerationFailure]:
-        by_context = {f"{request.writing_context.context_id}:{request.source}": request
-                      for request in requests}
+        # Candidate 0 is keyed "context:source"; candidate k > 0 is "context:source:k", falling
+        # back to the candidate 0 output when not scripted.
+        by_context = {}
+        for request in requests:
+            key = f"{request.writing_context.context_id}:{request.source}"
+            by_context[f"{key}:{request.candidate}" if request.candidate else key] = request
         self.requests.update(by_context)
-        return {request.request_id: self.outputs[key] for key, request in by_context.items()}
+        return {request.request_id: self.outputs.get(key, self.outputs[key.rsplit(":", 1)[0]])
+                if request.candidate else self.outputs[key]
+                for key, request in by_context.items()}
 
 
 class StubScorer:

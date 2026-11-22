@@ -10,12 +10,12 @@ Failure means fixing the data, not tuning the model, so the confound scorer, the
 
 **Blocked by:** 30
 
-**Status:** ready-for-human (built; its measurement happens in the paid pilot, 32)
+**Status:** resolved (built and measured in 32; did not close the gap)
 
 - [x] Each counterpart can be requested n times, with one model, Prompt style and temperature shared by all n
 - [x] The kept candidate is the passing one closest to the Human Paragraph in register; the others are recorded, not rejected
 - [x] Single-candidate builds behave and hash as before
-- [ ] Pilot 4 (32) shows the register/readability baseline at or below 0.45 on test
+- [x] Pilot 4 (32) measured it: 0.595, not at or below 0.45. Selection gained 0.007 over the first passing candidate
 
 ## Comments
 

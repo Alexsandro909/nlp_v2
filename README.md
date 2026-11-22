@@ -262,6 +262,10 @@ and by available named slice. Repeat --eval-set NAME to require a specific slice
 gate uses the held-out test set. A completed report exits successfully
 regardless of the measured result. Read the JSON passed field for the decision.
 
+The recorded pilot result is a fail on rule (i): after five pilots the
+register/readability baseline stopped at 0.515. See
+docs/adr/0005-pilot-gate-recorded-as-failed-on-rule-i.md.
+
 With grouped splits, use --eval-set unseen-corpus --held-out-corpus NAME to
 reserve a selected corpus, or --eval-set unseen-model to reserve up to 33 test
 triplets for the held-out model pair. Use --held-out-model-triplets N to change

@@ -12,3 +12,7 @@
 - [ ] TF-IDF, the confound baselines and DeBERTa are trained on it, and the saved models trace back to the dataset hash
 - [ ] Calibration temperature, Inconclusive threshold and minimum length are fitted and saved with the main model
 - [ ] Rejection-rule counts and the final class balance are summarized in this ticket's comments
+
+## Comments
+
+**2026-11-22: The gate failed (08, 34; ADR-0005).** This ticket does not run on the current decision. Running it would mean scaling against a failed gate, which needs its own explicit decision.

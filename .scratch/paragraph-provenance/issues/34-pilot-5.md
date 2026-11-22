@@ -70,3 +70,7 @@ So the remaining gap is vocabulary. AI repeats words less than students do (type
 1. **Copy the student's word repetition, and join run-ons the student's way.** Ask the model to reuse the student's key words instead of varying them with synonyms, and to keep to short common words. When writing a run-on, ask it to use fewer commas, the way the student's long sentences do. This targets type-token ratio, characters per word and the ", and" habit together. It is prompt-only, at about US$0.28 per pilot.
 2. **Option 1 plus best-of-3 selection.** In pilot 4, candidates were too alike for selection to help (0.007). Now that the gap is only 0.065, the same selection might cover it. It costs about 3×, about US$0.85, and selection matches on the baseline's own features, so the caveat from 31 applies.
 3. **Stop here and record the limit.** Report rule i as failed at 0.515, with this evidence. The spec forbids moving the threshold, so this means accepting a failed gate, not passing it.
+
+## Comments
+
+**2026-11-22: Decision.** Option 3: stop and record rule i as failed at 0.515. No sixth pilot. The thresholds are unchanged. The full run (14) stays blocked unless scaling against a failed gate is decided separately. Recorded in ADR-0005.

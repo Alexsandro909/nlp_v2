@@ -10,11 +10,11 @@ Failure means fixing the data, not tuning the model, so the confound scorer and 
 
 **Blocked by:** 32
 
-**Status:** ready-for-human (built; its measurement happens in the paid pilot, 34)
+**Status:** resolved (built and measured in 34; rule i improved to 0.515 but did not pass)
 
 - [x] The prompt asks for run-ons only when the matched Human Paragraph has them
 - [x] Every other kind of deliberate mistake is still forbidden
-- [ ] Pilot 5 (34) shows the register/readability baseline at or below 0.45 on test
+- [x] Pilot 5 (34) measured it: 0.515, down from 0.595, not at or below 0.45. Run-ons were written in 81–86% of the counterparts that asked for them
 
 ## Comments
 

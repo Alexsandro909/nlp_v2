@@ -60,3 +60,7 @@ Register features, as medians over the 326 complete triplets. "Spread" is the lo
 2. **Stop here and record the limit.** Report rule i as failed, with this evidence, and decide whether to scale with a documented register shortcut. The spec forbids moving the threshold, so this means accepting a failed gate, not passing it.
 
 Best-of-n costs 3× and gave 0.007. Unless it is kept for the extra complete triplets, set `--candidates-per-request` back to 1.
+
+## Comments
+
+**2026-11-22: Decision.** Option 1, copying the student's run-ons, built in 33. Back to one candidate per counterpart. Measured in pilot 5 (34).

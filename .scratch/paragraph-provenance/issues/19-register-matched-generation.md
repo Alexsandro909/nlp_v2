@@ -29,3 +29,5 @@ Failure means fixing the data, not tuning the model, so do not change the confou
 - **All 5 Prompt styles kept:** each one gets the level and style lines.
 - The false-accusation report now also breaks down by `proficiency`.
 - Not yet measured with spend. Ticket 23's re-run checks the register/readability confound against 0.45.
+
+**2026-11-22: Relaxed.** The "no deliberate mistakes" rule now has one exception. Run-on sentences are copied when the matched Human Paragraph has them (33). Pilots 3 and 4 showed the register gap cannot close without it (30, 32).

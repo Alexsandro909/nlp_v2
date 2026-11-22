@@ -73,6 +73,9 @@ LEVEL_GUIDANCE = {
                 "everyday words rather than formal or academic vocabulary.",
 }
 PLAIN_WORDS = "Use short, common words, as a student writing quickly would."
+# A Human sentence longer than this is treated as a run-on to copy (ticket 33). The median
+# Human sentence in pilot 4 is 19 words; 132 of 326 Human Paragraphs have one over 30.
+RUN_ON_WORDS = 30
 # ICNALE L2 settings. Multilingual settings have multiple candidate L1s.
 ICNALE_LANGUAGES = (
     ("China", "Mandarin"), ("Indonesia", "Indonesian"), ("Japan", "Japanese"),
@@ -96,6 +99,23 @@ def _sentence_shape(lengths: tuple[int, ...], scale: float) -> str:
     longest = max(shortest, round(max(lengths) * scale))
     return (f"Use {len(lengths)} sentences: the shortest about {shortest} words and the longest "
             f"about {longest} words. ")
+
+
+def _run_ons(lengths: tuple[int, ...]) -> str:
+    """Copy the student's run-on sentences, the one deliberate mistake allowed (ticket 33).
+
+    Pilots 3 and 4 showed that neither prompting for sentence lengths nor best-of-n selection
+    gives AI text the student's uneven sentences, because the long ones are run-ons and the
+    prompt forbade mistakes. Run-ons are read from the Human Paragraph being matched, like its
+    length and sentence count, since 100 of 326 pilot-4 Paragraphs have no preceding Paragraph.
+    """
+    count = sum(length > RUN_ON_WORDS for length in lengths)
+    if not count:
+        return "Do not add deliberate mistakes. "
+    which = "longest sentence" if count == 1 else f"{count} longest sentences"
+    return (f"This student runs sentences together. Write your {which} the same way: join several "
+            "clauses with commas or \"and\" where a full stop would normally go, as in a run-on "
+            "sentence or comma splice. Apart from that, do not add deliberate mistakes. ")
 
 
 @dataclass(frozen=True)
@@ -148,7 +168,6 @@ class GenerationConfig:
         if context.preceding_paragraphs:
             guidance.append("Match the vocabulary, sentence length and tone of the preceding "
                             "paragraphs, which this student wrote.")
-        guidance.append("Do not add deliberate mistakes.")
         # Generated text tends to overshoot, so state a hard range inside the ±30% rule (ticket 20),
         # moved down by the model's measured overshoot but never below half the target (ticket 27).
         target = request.target_length
@@ -158,6 +177,7 @@ class GenerationConfig:
             f"{directions[request.prompt_style]} {' '.join(guidance)} Continue the writing below "
             f"in {low} to {high} words, and never more than {high} words. "
             f"{_sentence_shape(request.target_sentence_lengths, aim / target)}"
+            f"{_run_ons(request.target_sentence_lengths)}"
             "Return one paragraph of prose only. "
             "The assignment prompt and preceding paragraphs are context.\n\n"
             f"Assignment prompt:\n{assignment}\n\nPreceding paragraphs:\n{preceding}"

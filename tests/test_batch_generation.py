@@ -216,6 +216,22 @@ class BatchGenerationTests(unittest.TestCase):
         haiku = config.prompt(replace(request, model="claude-haiku-5-5", target_sentence_lengths=(5, 20, 15)))
         self.assertIn("Use 3 sentences: the shortest about 2 words and the longest about 10 words.", haiku)
 
+    def test_prompt_copies_run_on_sentences_only_when_the_human_paragraph_has_them(self):
+        config = GenerationConfig()
+        request = replace(synthetic_request("claude-opus-5-5", "Claude"), target_length=80)
+        prompts = {
+            lengths: config.prompt(replace(request, target_sentence_lengths=lengths))
+            for lengths in ((), (12, 30, 18), (8, 31, 20), (35, 9, 42))
+        }
+        for lengths in ((), (12, 30, 18)):
+            self.assertIn("Do not add deliberate mistakes.", prompts[lengths])
+            self.assertNotIn("run-on", prompts[lengths])
+        self.assertIn("Write your longest sentence the same way", prompts[8, 31, 20])
+        self.assertIn("Write your 2 longest sentences the same way", prompts[35, 9, 42])
+        for lengths in ((8, 31, 20), (35, 9, 42)):
+            self.assertIn("comma splice. Apart from that, do not add deliberate mistakes.", prompts[lengths])
+            self.assertNotIn(" Do not add deliberate mistakes.", prompts[lengths])
+
     def test_build_dataset_freezes_batch_settings_and_actual_costs(self):
         document = KnownHumanDocument(
             "After the storm, volunteers cleared the footpath so children could walk to "

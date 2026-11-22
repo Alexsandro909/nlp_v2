@@ -162,7 +162,10 @@ holistic score (1-2 basic, 5-6 advanced) and the ICNALE CEFR band (A2 basic,
 B1 intermediate, B2 advanced). ICNALE's native ENS writers have no band and get
 no level. The prompt describes that level in plain-vocabulary terms, asks for
 short common words, asks the model to match the vocabulary and sentence length
-of the writer's preceding paragraphs, and forbids deliberate mistakes.
+of the writer's preceding paragraphs, and forbids deliberate mistakes with one
+exception: when the Human Paragraph has sentences over 30 words, the prompt asks
+for that many of the longest sentences to be run-ons or comma splices, as the
+student wrote them.
 
 The prompt also copies the Human Paragraph's shape: its sentence count and its
 shortest and longest sentence, as well as its length. The word range is ±15%

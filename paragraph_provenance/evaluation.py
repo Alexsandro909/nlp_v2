@@ -32,6 +32,66 @@ type Breakdown = dict[str, dict[str, FalseAccusationRate]]
 
 
 @dataclass(frozen=True)
+class FalseAccusationGap:
+    """Native-vs-L2 writer-level False-accusation comparison (ticket 17)."""
+    native_writer_rate: float | None
+    native_writer_upper_95: float | None
+    l2_writer_rate: float | None
+    l2_writer_upper_95: float | None
+    # l2_writer_rate / native_writer_rate when both cohorts are present and native > 0;
+    # 1.0 when both are zero; 0.0 when only L2 is zero; None when native is zero (L2 > 0)
+    # or either cohort is absent.
+    l2_to_native_ratio: float | None
+    rate_difference: float | None
+    status: str
+
+
+@dataclass(frozen=True)
+class ScorerSummary:
+    """Key evaluation metrics for one Scorer on an evaluation set."""
+    macro_f1: float
+    margin_over_best_confound: float | None
+    inconclusive_rate: float
+    false_accusation_gap: FalseAccusationGap
+    false_accusations: Breakdown
+
+
+@dataclass(frozen=True)
+class AblationComparison:
+    """Side-by-side main model vs ablation Scorer metrics on one evaluation set."""
+    main: ScorerSummary
+    ablations: dict[str, ScorerSummary]
+
+
+def false_accusation_gap(breakdown: Breakdown) -> FalseAccusationGap:
+    """Compute the native-vs-L2 False-accusation gap from a Breakdown."""
+    cohorts = breakdown.get("cohort", {})
+    native = cohorts.get("native-control")
+    l2 = cohorts.get("L2")
+    native_rate = native.writer_rate if native is not None else None
+    native_upper = native.writer_upper_95 if native is not None else None
+    l2_rate = l2.writer_rate if l2 is not None else None
+    l2_upper = l2.writer_upper_95 if l2 is not None else None
+    if native is None or l2 is None:
+        return FalseAccusationGap(
+            native_rate, native_upper, l2_rate, l2_upper, None, None, "missing-cohort",
+        )
+    diff = float(Fraction(l2.writer_accused, l2.writer_trials)
+                 - Fraction(native.writer_accused, native.writer_trials))
+    if native.writer_accused == 0 and l2.writer_accused == 0:
+        return FalseAccusationGap(native_rate, native_upper, l2_rate, l2_upper, 1.0, diff, "both-zero")
+    if native.writer_accused == 0:
+        return FalseAccusationGap(native_rate, native_upper, l2_rate, l2_upper, None, diff, "native-zero")
+    if l2.writer_accused == 0:
+        return FalseAccusationGap(native_rate, native_upper, l2_rate, l2_upper, 0.0, diff, "l2-zero")
+    ratio = float(
+        Fraction(l2.writer_accused, l2.writer_trials)
+        / Fraction(native.writer_accused, native.writer_trials)
+    )
+    return FalseAccusationGap(native_rate, native_upper, l2_rate, l2_upper, ratio, diff, "measured")
+
+
+@dataclass(frozen=True)
 class EvaluationReport:
     macro_f1: dict[EvalSet, float]
     false_accusations: dict[EvalSet, Breakdown]
@@ -41,6 +101,8 @@ class EvaluationReport:
     top_tfidf_features: tuple[TfidfFeature, ...]
     # Share of Paragraphs given Inconclusive, per evaluation set (ticket 09).
     inconclusive_rate: dict[EvalSet, float] = field(default_factory=dict)
+    # Side-by-side main vs ablation Scorer comparisons per evaluation set (ticket 17).
+    ablation_comparisons: dict[EvalSet, AblationComparison] = field(default_factory=dict)
 
 
 def _breakdown(rows: Sequence[ParagraphRow], verdicts: Sequence[Verdict]) -> Breakdown:
@@ -118,6 +180,8 @@ def evaluate(
     *,
     confounds: Mapping[str, Scorer] | None = None,
     gate: PilotGateConfig | None = None,
+    ablation_scorers: Mapping[str, Scorer] | None = None,
+    ablation_settings: Mapping[str, DecisionSettings] | None = None,
 ) -> EvaluationReport:
     top_features: tuple[TfidfFeature, ...] = ()
     if gate is not None:
@@ -132,6 +196,7 @@ def evaluate(
     confound_macro_f1: dict[EvalSet, dict[str, float]] = {}
     margins: dict[EvalSet, float] = {}
     inconclusive: dict[EvalSet, float] = {}
+    ablation_comparisons: dict[EvalSet, AblationComparison] = {}
     rules = None
     for split in eval_sets:
         rows = frozen_dataset.paragraphs_for(split)
@@ -146,9 +211,35 @@ def evaluate(
             name: _macro_f1(rows, _verdicts(baseline, rows, settings))
             for name, baseline in (confounds or {}).items()
         }
+        best_baseline = max(baseline_f1.values()) if baseline_f1 else None
         if baseline_f1:
             confound_macro_f1[split] = {name: float(value) for name, value in baseline_f1.items()}
-            margins[split] = float(model_f1 - max(baseline_f1.values()))
+            assert best_baseline is not None
+            margins[split] = float(model_f1 - best_baseline)
+        if ablation_scorers:
+            main_summary = ScorerSummary(
+                macro_f1=macro_f1[split],
+                margin_over_best_confound=margins.get(split),
+                inconclusive_rate=inconclusive[split],
+                false_accusation_gap=false_accusation_gap(false_accusations[split]),
+                false_accusations=false_accusations[split],
+            )
+            ablations: dict[str, ScorerSummary] = {}
+            for name, ablation_scorer in ablation_scorers.items():
+                scorer_settings = (ablation_settings or {}).get(name, settings)
+                ablation_verdicts = _verdicts(ablation_scorer, rows, scorer_settings)
+                ablation_f1 = _macro_f1(rows, ablation_verdicts)
+                ablation_fa = _breakdown(rows, ablation_verdicts)
+                ablations[name] = ScorerSummary(
+                    macro_f1=float(ablation_f1),
+                    margin_over_best_confound=(
+                        float(ablation_f1 - best_baseline) if best_baseline is not None else None
+                    ),
+                    inconclusive_rate=sum(v == "Inconclusive" for v in ablation_verdicts) / len(rows),
+                    false_accusation_gap=false_accusation_gap(ablation_fa),
+                    false_accusations=ablation_fa,
+                )
+            ablation_comparisons[split] = AblationComparison(main=main_summary, ablations=ablations)
         if gate is not None and gate.evaluation_set == split:
             cohorts = false_accusations[split].get("cohort", {})
             native, l2 = cohorts.get("native-control"), cohorts.get("L2")
@@ -159,6 +250,7 @@ def evaluate(
             )
     return EvaluationReport(
         macro_f1, false_accusations, confound_macro_f1, margins, rules, top_features, inconclusive,
+        ablation_comparisons,
     )
 
 

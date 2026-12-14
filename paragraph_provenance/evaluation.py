@@ -114,6 +114,71 @@ class SplicedSmoothingComparison:
 
 
 @dataclass(frozen=True)
+class IcnaleIsolation:
+    """Verification that no ICNALE Paragraph appears in train or validation (ticket 15)."""
+    isolated: bool
+    train_paragraphs: int
+    validation_paragraphs: int
+    test_paragraphs: int
+    eval_only_paragraphs: int
+
+
+@dataclass(frozen=True)
+class ReleaseCriterionConfig:
+    """Configuration for the ICNALE release criterion check (ticket 15)."""
+    min_writers: int = 300
+    max_upper_95: float = 0.01
+    evaluation_set: EvalSet | None = None
+
+    def __post_init__(self) -> None:
+        if self.min_writers < 1:
+            raise ValueError("min_writers must be at least 1.")
+        if not 0 < self.max_upper_95 <= 1:
+            raise ValueError("max_upper_95 must be in (0, 1].")
+
+
+@dataclass(frozen=True)
+class ReleaseCriterion:
+    """Release criterion verdict on ICNALE (evaluation only, >= 300 writers, 95% upper bound <= 1%)."""
+    passed: bool
+    evaluation_set: EvalSet | None
+    min_writers: int
+    max_upper_95: float
+    icnale_isolation: IcnaleIsolation
+    icnale_overall: FalseAccusationRate | None
+    icnale_l2: FalseAccusationRate | None
+    icnale_by_country: dict[str, FalseAccusationRate]
+    native_controls: dict[str, FalseAccusationRate]
+    reasons: tuple[str, ...] = ()
+
+
+def check_icnale_isolation(frozen_dataset: FrozenDataset) -> IcnaleIsolation:
+    """Confirm no ICNALE Paragraph appears in train or validation splits."""
+    train = validation = test = 0
+    eval_only_ids = set(frozen_dataset.test_slices.get("eval-only", ()))
+    eval_only = 0
+    for row in frozen_dataset.paragraphs:
+        if row["metadata"]["corpus"] != "ICNALE":
+            continue
+        split = frozen_dataset.split_manifest.get(row["paragraph_id"])
+        if split == "train":
+            train += 1
+        elif split == "validation":
+            validation += 1
+        elif split == "test":
+            test += 1
+        if row["paragraph_id"] in eval_only_ids:
+            eval_only += 1
+    return IcnaleIsolation(
+        isolated=(train == 0 and validation == 0),
+        train_paragraphs=train,
+        validation_paragraphs=validation,
+        test_paragraphs=test,
+        eval_only_paragraphs=eval_only,
+    )
+
+
+@dataclass(frozen=True)
 class EvaluationReport:
     macro_f1: dict[EvalSet, float]
     false_accusations: dict[EvalSet, Breakdown]
@@ -129,6 +194,10 @@ class EvaluationReport:
     spliced: "dict[str, SplicedResult] | None" = None
     # With vs without neighbour-score smoothing (ticket 13), populated when smoothing is configured.
     smoothing_comparison: SmoothingComparison | None = None
+    # Release criterion verdict on ICNALE (ticket 15), populated for eval-only or release_check.
+    release_criterion: ReleaseCriterion | None = None
+    # Stress-test results (ticket 16), when `stress_items` is passed to `evaluate`.
+    stress: "dict[str, StressResult] | None" = None
 
 
 def _breakdown(rows: Sequence[ParagraphRow], verdicts: Sequence[Verdict]) -> Breakdown:
@@ -228,6 +297,92 @@ def _macro_f1(rows: Sequence[ParagraphRow], verdicts: Sequence[Verdict]) -> Frac
     ) / len(SOURCES)
 
 
+def _release_criterion(
+    frozen_dataset: FrozenDataset,
+    eval_sets: Sequence[EvalSet],
+    false_accusations: Mapping[EvalSet, Breakdown],
+    rows_by_split: Mapping[EvalSet, Sequence[ParagraphRow]],
+    verdicts_by_split: Mapping[EvalSet, Sequence[Verdict]],
+    config: ReleaseCriterionConfig,
+) -> ReleaseCriterion:
+    isolation = check_icnale_isolation(frozen_dataset)
+    if config.evaluation_set is not None:
+        if config.evaluation_set not in eval_sets:
+            raise ValueError(
+                f"Release criterion evaluation set {config.evaluation_set!r} must be in eval_sets."
+            )
+        target: EvalSet | None = config.evaluation_set
+    else:
+        target = None
+        for preferred in ("eval-only", "test", *eval_sets):
+            if preferred in false_accusations and "ICNALE" in false_accusations[preferred].get("corpus", {}):
+                target = preferred
+                break
+        if target is None and eval_sets:
+            target = "eval-only" if "eval-only" in eval_sets else eval_sets[0]
+
+    breakdown = false_accusations.get(target, {}) if target is not None else {}
+    icnale_overall = breakdown.get("corpus", {}).get("ICNALE")
+    icnale_by_country = dict(breakdown.get("icnale_country", {}))
+
+    icnale_l2: FalseAccusationRate | None = None
+    if target is not None and target in rows_by_split:
+        l2_pairs = [
+            (row, verdict)
+            for row, verdict in zip(rows_by_split[target], verdicts_by_split[target], strict=True)
+            if row["source"] == "Human"
+            and row["metadata"]["corpus"] == "ICNALE"
+            and row["metadata"]["role"] != "native-control"
+            and not row["metadata"]["native_control_group"]
+        ]
+        if l2_pairs:
+            l2_rows, l2_verdicts = zip(*l2_pairs, strict=True)
+            icnale_l2 = _breakdown(l2_rows, l2_verdicts).get("overall", {}).get("all")
+
+    native_controls: dict[str, FalseAccusationRate] = {}
+    if "ENS" in icnale_by_country:
+        native_controls["ENS"] = icnale_by_country["ENS"]
+    for group, rate in breakdown.get("native_control", {}).items():
+        native_controls[group] = rate
+    if "test" in false_accusations and target != "test":
+        for group, rate in false_accusations["test"].get("native_control", {}).items():
+            native_controls.setdefault(group, rate)
+
+    reasons: list[str] = []
+    if not isolation.isolated:
+        reasons.append(
+            "ICNALE isolation failed: "
+            f"{isolation.train_paragraphs} train and {isolation.validation_paragraphs} validation Paragraphs."
+        )
+    if icnale_overall is None:
+        reasons.append("No ICNALE Human Paragraphs found in evaluated splits.")
+    else:
+        if icnale_overall.writer_trials < config.min_writers:
+            reasons.append(
+                f"Insufficient independent ICNALE writers: "
+                f"{icnale_overall.writer_trials} < {config.min_writers}."
+            )
+        if icnale_overall.writer_upper_95 > config.max_upper_95:
+            reasons.append(
+                f"ICNALE 95% upper bound {icnale_overall.writer_upper_95:.4f} exceeds "
+                f"{config.max_upper_95:.4f} "
+                f"({icnale_overall.writer_accused}/{icnale_overall.writer_trials} writers accused)."
+            )
+
+    return ReleaseCriterion(
+        passed=not reasons,
+        evaluation_set=target,
+        min_writers=config.min_writers,
+        max_upper_95=config.max_upper_95,
+        icnale_isolation=isolation,
+        icnale_overall=icnale_overall,
+        icnale_l2=icnale_l2,
+        icnale_by_country=icnale_by_country,
+        native_controls=native_controls,
+        reasons=tuple(reasons),
+    )
+
+
 def evaluate(
     scorer: Scorer,
     frozen_dataset: FrozenDataset,
@@ -239,6 +394,8 @@ def evaluate(
     ablation_scorers: Mapping[str, Scorer] | None = None,
     ablation_settings: Mapping[str, DecisionSettings] | None = None,
     spliced_documents: Sequence[SplicedDocument] | None = None,
+    release_check: bool | ReleaseCriterionConfig | None = None,
+    stress_items: Sequence[Mapping[str, str]] | None = None,
 ) -> EvaluationReport:
     top_features: tuple[TfidfFeature, ...] = ()
     if gate is not None:
@@ -247,6 +404,14 @@ def evaluate(
         if gate.evaluation_set not in eval_sets or gate.evaluation_set in ("train", "validation"):
             raise ValueError("The pilot gate must use a requested held-out evaluation set.")
         top_features = tuple(scorer.top_features(gate.top_features_per_source))
+
+    release_config: ReleaseCriterionConfig | None
+    if isinstance(release_check, ReleaseCriterionConfig):
+        release_config = release_check
+    elif release_check is True or (release_check is None and "eval-only" in eval_sets):
+        release_config = ReleaseCriterionConfig()
+    else:
+        release_config = None
 
     has_smoothing = settings.smoothing is not None
     unsmoothed_settings = replace(settings, smoothing=None) if has_smoothing else settings
@@ -260,6 +425,8 @@ def evaluate(
     unsmoothed_macro_f1: dict[EvalSet, float] = {}
     unsmoothed_false_accusations: dict[EvalSet, Breakdown] = {}
     unsmoothed_inconclusive: dict[EvalSet, float] = {}
+    rows_by_split: dict[EvalSet, Sequence[ParagraphRow]] = {}
+    verdicts_by_split: dict[EvalSet, Sequence[Verdict]] = {}
     rules = None
     for split in eval_sets:
         rows = frozen_dataset.paragraphs_for(split)
@@ -267,6 +434,8 @@ def evaluate(
             raise ValueError(f"Evaluation split {split!r} contains no Paragraphs.")
         scores = _score_rows(scorer, rows)
         verdicts = _verdicts_from_scores(rows, scores, settings)
+        rows_by_split[split] = rows
+        verdicts_by_split[split] = verdicts
         model_f1 = _macro_f1(rows, verdicts)
         macro_f1[split] = float(model_f1)
         inconclusive[split] = sum(verdict == "Inconclusive" for verdict in verdicts) / len(rows)
@@ -339,11 +508,22 @@ def evaluate(
     elif spliced_documents is not None:
         spliced_result = evaluate_spliced(scorer, spliced_documents, settings)
 
+    release_criterion = (
+        _release_criterion(
+            frozen_dataset, eval_sets, false_accusations, rows_by_split, verdicts_by_split, release_config,
+        )
+        if release_config is not None
+        else None
+    )
+    stress_result = evaluate_stress(scorer, stress_items, settings) if stress_items is not None else None
+
     return EvaluationReport(
         macro_f1, false_accusations, confound_macro_f1, margins, rules, top_features, inconclusive,
         ablation_comparisons=ablation_comparisons,
         spliced=spliced_result,
         smoothing_comparison=smoothing_comparison,
+        release_criterion=release_criterion,
+        stress=stress_result,
     )
 
 

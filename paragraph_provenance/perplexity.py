@@ -182,8 +182,9 @@ class CausalLMBinocularsBackend:
         device = self.device
         use_autocast = self.bf16 and device.type == "cuda"
         results = [1.0] * len(paragraphs)
-        # Batch similar lengths together to minimize padding.
-        order = sorted(range(len(paragraphs)), key=lambda i: len(paragraphs[i]))
+        # Process longest-first so PyTorch's caching allocator reserves peak blocks upfront
+        # instead of fragmenting VRAM across monotonically growing sequence lengths.
+        order = sorted(range(len(paragraphs)), key=lambda i: len(paragraphs[i]), reverse=True)
         with torch.inference_mode():
             for start in range(0, len(order), self.batch_size):
                 chunk = order[start:start + self.batch_size]
@@ -200,10 +201,10 @@ class CausalLMBinocularsBackend:
                     continue
                 with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_autocast):
                     observer_logits = self.observer(
-                        input_ids=input_ids, attention_mask=attention_mask,
+                        input_ids=input_ids, attention_mask=attention_mask, use_cache=False,
                     ).logits[:, :-1, :]
                     performer_logits = self.performer(
-                        input_ids=input_ids, attention_mask=attention_mask,
+                        input_ids=input_ids, attention_mask=attention_mask, use_cache=False,
                     ).logits[:, :-1, :]
                 # Compute per-item cross-entropy in fp32 so peak VRAM stays small on 12 GB GPUs.
                 for batch_index, original_index in enumerate(chunk):
@@ -220,6 +221,8 @@ class CausalLMBinocularsBackend:
                     ppl = -log_p_perf[torch.arange(count, device=device), targets].mean().item()
                     x_ppl = -(p_obs * log_p_perf).sum(dim=-1).mean().item()
                     results[original_index] = float(ppl / max(x_ppl, _EPSILON))
+                    del obs_item, perf_item, log_p_perf, p_obs
+                del observer_logits, performer_logits
         return results
 
 

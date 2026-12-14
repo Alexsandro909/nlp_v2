@@ -11,3 +11,19 @@ dependencies = [
 
 [tool.uv]
 package = false
+
+[project.optional-dependencies]
+deberta = [
+    "torch>=2.7",
+    "transformers>=4.50",
+    "sentencepiece>=0.2",
+    "protobuf>=5",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

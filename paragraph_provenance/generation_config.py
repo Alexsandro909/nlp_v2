@@ -21,8 +21,9 @@ class Model:
     length_offset: int = 0
 
 
-# Provider documentation and pricing checked 2026-11-19.
-CHECKED_DATE = "2026-11-19"
+# Provider documentation and pricing checked 2026-12-03, before the full run (ticket 14). The only
+# change since 2026-11-19 was gpt-5.6-luna's cached input, US$0.01 to US$0.02 per million tokens.
+CHECKED_DATE = "2026-12-03"
 CHATGPT_DEFAULTS = "https://help.openai.com/en/articles/20001354-gpt-6-and-other-models-in-chatgpt"
 OPENAI_PRICING = "https://developers.openai.com/api/docs/pricing"
 MODELS = {
@@ -42,7 +43,7 @@ MODELS = {
         "Required held-out model", "adaptive",
     ),
     "gpt-5.6-luna": Model(
-        "ChatGPT", 100, 600, 10, True, "none",
+        "ChatGPT", 100, 600, 20, True, "none",
         "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
         "ChatGPT Free and Go default", length_offset=5,
     ),
@@ -73,9 +74,17 @@ LEVEL_GUIDANCE = {
                 "everyday words rather than formal or academic vocabulary.",
 }
 PLAIN_WORDS = "Use short, common words, as a student writing quickly would."
+# Pilot 5 left word choice as the main shortcut (ticket 34): AI type-token ratio 0.74-0.76 against
+# 0.66 for students. Pilot 6 halved that gap (ticket 36). Its "Use few commas" overshot to 0.9-1.1
+# commas per 100 words against 3.5, a shortcut DeBERTa can see, so the full run drops it (ticket 37).
+REPEAT_WORDS = ("Keep reusing the same key words instead of switching to synonyms, the way "
+                "students repeat themselves.")
 # A Human sentence longer than this is treated as a run-on to copy (ticket 33). The median
 # Human sentence in pilot 4 is 19 words; 132 of 326 Human Paragraphs have one over 30.
 RUN_ON_WORDS = 30
+# What a student types when asking a chatbot to fix their own Paragraph (ticket 16, user story 24).
+POLISH_REQUEST = ("Fix the grammar, spelling and punctuation in my paragraph. Return only the "
+                  "corrected paragraph.")
 # ICNALE L2 settings. Multilingual settings have multiple candidate L1s.
 ICNALE_LANGUAGES = (
     ("China", "Mandarin"), ("Indonesia", "Indonesian"), ("Japan", "Japanese"),
@@ -113,6 +122,8 @@ def _run_ons(lengths: tuple[int, ...]) -> str:
     if not count:
         return "Do not add deliberate mistakes. "
     which = "longest sentence" if count == 1 else f"{count} longest sentences"
+    # Pilot 5's wording (ticket 33). Pilot 6's "usually with no comma before them" removed the
+    # ", and" habit but left AI text with a quarter of the students' commas (tickets 36, 37).
     return (f"This student runs sentences together. Write your {which} the same way: join several "
             "clauses with commas or \"and\" where a full stop would normally go, as in a run-on "
             "sentence or comma splice. Apart from that, do not add deliberate mistakes. ")
@@ -149,6 +160,10 @@ class GenerationConfig:
         )
 
     def prompt(self, request: GenerationRequest) -> str:
+        if request.prompt_style == "polish":
+            # The Paragraph to fix is the context's only preceding Paragraph (ticket 16).
+            (paragraph,) = request.writing_context.preceding_paragraphs
+            return f"{POLISH_REQUEST}\n\n{paragraph}"
         rng = random.Random(f"{self.seed}:{request.base_request_id}:L1")
         _, first_language = rng.choice(ICNALE_LANGUAGES)
         directions = {
@@ -164,7 +179,7 @@ class GenerationConfig:
         preceding = "\n\n".join(context.preceding_paragraphs) or "(Start of document.)"
         # Match the writer's level so polish does not separate the Sources (ticket 19).
         guidance = [LEVEL_GUIDANCE[context.proficiency]] if context.proficiency else []
-        guidance.append(PLAIN_WORDS)
+        guidance.extend((PLAIN_WORDS, REPEAT_WORDS))
         if context.preceding_paragraphs:
             guidance.append("Match the vocabulary, sentence length and tone of the preceding "
                             "paragraphs, which this student wrote.")

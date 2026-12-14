@@ -7,7 +7,9 @@ from .corpus import Proficiency
 
 type AISource = Literal["Claude", "ChatGPT"]
 type Source = Literal["Human", "Claude", "ChatGPT"]
-type PromptStyle = Literal["plain", "undergrad persona", "humanize", "expand-notes", "L2 persona"]
+# "polish" asks for a grammar fix of a Human Paragraph, for the Stress-test set only (ticket 16).
+# Training generation never assigns it.
+type PromptStyle = Literal["plain", "undergrad persona", "humanize", "expand-notes", "L2 persona", "polish"]
 type Temperature = float | Literal["provider-default"]
 
 SOURCES: tuple[Source, ...] = ("Human", "Claude", "ChatGPT")

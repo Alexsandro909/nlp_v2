@@ -15,3 +15,15 @@ The pre-registered pilot gate needs every confound baseline at or below 0.45 mac
 - **Pilot 6 with word-repetition prompting** (about US$0.28). Rejected for now. The gap was 0.065, and each earlier fix closed less than predicted.
 - **Pilot 6 plus best-of-3 selection** (about US$0.85). Rejected. Selection matches on the baseline's own features, so a pass would show only that those features were matched (ticket 31).
 - **Move the 0.45 threshold.** Not allowed. The gate was written before results so that it could not be moved.
+
+## Addendum (2026-12-03): pilot 6 was run after all
+
+The developer reopened the "no sixth pilot" decision to test the prompt-only fix from ticket 34 (tickets 35 and 36). Pilot 6 also fails rule (i), at 0.560 on test (validation 0.391). Word repetition improved, and the ", and" habit is gone. Comma use overshot, and characters per word still splits Claude from ChatGPT in opposite directions. The gate verdict stays **fail**. The thresholds are unchanged, and the full run (14) stays blocked pending a separate decision.
+
+The same day, DeBERTa was compared with TF-IDF on pilot 5 (ticket 10). With a 50-word minimum and the 95% upper bound at or below 1% on held-out writers, it catches 89% of test AI Paragraphs against 60% for TF-IDF, and 96% of 50–99-word ones against 21%. Every caveat above still applies to those numbers.
+
+## Addendum (2026-12-03): scaling despite the failed gate
+
+The developer accepted the failed gate and chose to run the full dataset (14) with DeBERTa as the main model. This is the explicit decision the Consequences section asked for. The gate verdict stays **fail**. Every result from the full run must report:
+- the rule (i) shortcut, measured again on the full test split;
+- the held-out-pool False-accusation results.

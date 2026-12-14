@@ -75,6 +75,19 @@ class BatchGenerationTests(unittest.TestCase):
             self.assertEqual(provider.sent[0]["body"]["temperature"], 0.5)
             self.assertEqual(len(provider.jobs), 1)
 
+    def test_extra_output_tokens_raise_only_the_named_models_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ledger"
+            plain = BatchGenerator(ledger_path=path, init_ledger=True, clients={})
+            roomy = BatchGenerator(ledger_path=path, clients={},
+                                   extra_output_tokens={"claude-opus-5-5": 4000})
+            opus = synthetic_request("claude-opus-5-5", "Claude")
+            luna = synthetic_request()
+            self.assertEqual(plain.request_fingerprint(opus)["params"]["max_tokens"], 256)
+            self.assertEqual(roomy.request_fingerprint(opus)["params"]["max_tokens"], 4256)
+            self.assertEqual(roomy.request_fingerprint(luna)["body"]["max_completion_tokens"], 256)
+            self.assertEqual(roomy.fingerprint(), plain.fingerprint())
+
     def test_slow_openai_batch_is_cancelled_and_completed_directly_at_the_standard_price(self):
         with tempfile.TemporaryDirectory() as directory, redirect_stderr(StringIO()):
             provider = OpenAIBatchStub()
@@ -171,6 +184,8 @@ class BatchGenerationTests(unittest.TestCase):
         prompt = config.prompt(levelled)
         self.assertIn("basic level, with a small everyday vocabulary", prompt)
         self.assertIn("Use short, common words", prompt)
+        self.assertIn("Keep reusing the same key words instead of switching to synonyms", prompt)
+        self.assertNotIn("commas", prompt)
         self.assertIn("preceding paragraphs, which this student wrote", prompt)
         self.assertIn("Do not add deliberate mistakes.", prompt)
         self.assertNotIn("range of vocabulary", config.prompt(replace(
@@ -255,7 +270,7 @@ class BatchGenerationTests(unittest.TestCase):
             self.assertEqual(config["seed"], 7)
             self.assertEqual(config["claude_pool"], ["claude-haiku-5-5", "claude-sonnet-5-5"])
             self.assertEqual(config["chatgpt_held_out"], "gpt-6-sol")
-            self.assertEqual(config["documentation_checked_date"], "2026-11-19")
+            self.assertEqual(config["documentation_checked_date"], "2026-12-03")
             manifest = {entry["source"]: entry for entry in frozen["generation_manifest"]}
             self.assertEqual(manifest["Claude"]["temperature"], "provider-default")
             self.assertGreater(manifest["ChatGPT"]["cost_usd"], 0)
@@ -485,16 +500,19 @@ class BatchGenerationTests(unittest.TestCase):
     def test_cost_from_a_previous_run_counts_against_the_other_provider(self):
         config = GenerationConfig()
         claude, openai = "claude-sonnet-5-5", "gpt-6-luna"
-        config.models[claude] = replace(config.models[claude], input_rate=20_000_000)
-        config.models[openai] = replace(config.models[openai], input_rate=16_000_000)
         context = WritingContext("synthetic:1:0", "Write about libraries.", ())
         first = GenerationRequest(context, 20, "Claude", claude, "plain", 0.5, "synthetic:1:0:Claude")
         second = GenerationRequest(context, 20, "ChatGPT", openai, "plain", 0.5, "synthetic:1:0:ChatGPT")
-        provider = ClaudeBatchStub(input_tokens=600)
+        # Scale the rates to the prompt's input bound, so the test survives prompt changes:
+        # each request reserves under US$20 alone, and the first one costs about US$12.
+        bound = len(config.prompt(first).encode("utf-8")) + 512
+        config.models[claude] = replace(config.models[claude], input_rate=15_000_000_000 // bound)
+        config.models[openai] = replace(config.models[openai], input_rate=14_000_000_000 // bound)
+        provider = ClaudeBatchStub(input_tokens=bound * 4 // 5)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "generation.sqlite3"
             generator = BatchGenerator(config, ledger_path=path, clients={"Claude": provider}, init_ledger=True)
-            self.assertEqual(generator.generate([first])[first.request_id].cost_usd, 12.0001)
+            self.assertAlmostEqual(generator.generate([first])[first.request_id].cost_usd, 12.0, delta=0.01)
 
             resumed = BatchGenerator(config, ledger_path=path, clients={})
             self.assertLess(resumed.estimate_cost([second]), 20)

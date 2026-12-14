@@ -65,8 +65,13 @@ class BatchGenerator:
         clients: Mapping[AISource, Any] | None = None,
         poll_seconds: float = 30,
         poll_attempts: int = 10,
+        extra_output_tokens: Mapping[str, int] | None = None,
     ):
         self.config = config or GenerationConfig()
+        # Room for a model's thinking on top of the length-based output bound, by model ID. Opus 5.5's
+        # adaptive thinking used up the bound on 20 of 33 held-out requests in the full run (ticket 14).
+        # It stays out of the config snapshot, so it never changes a frozen dataset's hash.
+        self.extra_output_tokens = dict(extra_output_tokens or {})
         configured_path = os.environ.get("GENERATION_LEDGER_PATH")
         if ledger_path is None and not configured_path:
             raise ValueError("Pass ledger_path or set GENERATION_LEDGER_PATH.")
@@ -130,7 +135,8 @@ class BatchGenerator:
         input_bound = len(prompt.encode("utf-8")) + 512
         if input_bound > 90_000 or request.target_length < 1:
             raise ValueError("Generation requires a positive target length and short-context input.")
-        output_bound = min(128_000, max(256, request.target_length * 4 + 64))
+        output_bound = min(128_000, max(256, request.target_length * 4 + 64)
+                           + self.extra_output_tokens.get(request.model, 0))
         custom_id = hashlib.sha256(request.request_id.encode("utf-8")).hexdigest()[:60]
         body: providers.Payload = {
             "model": request.model, "messages": [{"role": "user", "content": prompt}],

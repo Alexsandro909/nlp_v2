@@ -1,16 +1,17 @@
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 
 from scipy.stats import beta
 
-from .assessment import DecisionSettings, decide
+from .assessment import Decision, DecisionSettings, Verdict, decide, decide_document
 from .confounds import CONFOUND_NAMES, ConfoundScorer
 from .dataset import FrozenDataset, ParagraphRow
-from .generation import AI_SOURCES, SOURCES, Source
+from .generation import AI_SOURCES, SOURCES, AISource
 from .pilot_rules import GateRule, PilotGateConfig, pilot_rules
-from .scoring import Scorer
+from .scoring import ParagraphScore, Scorer
+from .spliced import SplicedDocument
 from .splits import EvalSet
 from .tfidf_features import FeatureAuditableScorer, TfidfFeature
 
@@ -38,9 +39,11 @@ class EvaluationReport:
     margin_over_best_confound: dict[EvalSet, float]
     pilot_gate: dict[str, GateRule] | None
     top_tfidf_features: tuple[TfidfFeature, ...]
+    # Share of Paragraphs given Inconclusive, per evaluation set (ticket 09).
+    inconclusive_rate: dict[EvalSet, float] = field(default_factory=dict)
 
 
-def _breakdown(rows: Sequence[ParagraphRow], verdicts: Sequence[Source]) -> Breakdown:
+def _breakdown(rows: Sequence[ParagraphRow], verdicts: Sequence[Verdict]) -> Breakdown:
     trials = defaultdict(list)
     for row, verdict in zip(rows, verdicts, strict=True):
         if row["source"] != "Human":
@@ -83,17 +86,18 @@ def _breakdown(rows: Sequence[ParagraphRow], verdicts: Sequence[Source]) -> Brea
 
 def _verdicts(
     scorer: Scorer, rows: Sequence[ParagraphRow], settings: DecisionSettings,
-) -> list[Source]:
+) -> list[Verdict]:
     scores = (
         scorer.score_rows(rows) if isinstance(scorer, ConfoundScorer)
         else scorer.score([row["text"] for row in rows])
     )
     if len(scores) != len(rows):
         raise ValueError("Scorer must return one score per Paragraph.")
-    return [decide(score, settings)[0] for score in scores]
+    return [decide(row["text"], score, settings)[0] for row, score in zip(rows, scores, strict=True)]
 
 
-def _macro_f1(rows: Sequence[ParagraphRow], verdicts: Sequence[Source]) -> Fraction:
+def _macro_f1(rows: Sequence[ParagraphRow], verdicts: Sequence[Verdict]) -> Fraction:
+    # An Inconclusive Paragraph counts as a miss for its true Source.
     actual = Counter(row["source"] for row in rows)
     predicted = Counter(verdicts)
     true_positive = Counter(
@@ -127,6 +131,7 @@ def evaluate(
     false_accusations: dict[EvalSet, Breakdown] = {}
     confound_macro_f1: dict[EvalSet, dict[str, float]] = {}
     margins: dict[EvalSet, float] = {}
+    inconclusive: dict[EvalSet, float] = {}
     rules = None
     for split in eval_sets:
         rows = frozen_dataset.paragraphs_for(split)
@@ -135,6 +140,7 @@ def evaluate(
         verdicts = _verdicts(scorer, rows, settings)
         model_f1 = _macro_f1(rows, verdicts)
         macro_f1[split] = float(model_f1)
+        inconclusive[split] = sum(verdict == "Inconclusive" for verdict in verdicts) / len(rows)
         false_accusations[split] = _breakdown(rows, verdicts)
         baseline_f1 = {
             name: _macro_f1(rows, _verdicts(baseline, rows, settings))
@@ -151,4 +157,146 @@ def evaluate(
                 Fraction(native.writer_accused, native.writer_trials) if native else None,
                 Fraction(l2.writer_accused, l2.writer_trials) if l2 else None,
             )
-    return EvaluationReport(macro_f1, false_accusations, confound_macro_f1, margins, rules, top_features)
+    return EvaluationReport(
+        macro_f1, false_accusations, confound_macro_f1, margins, rules, top_features, inconclusive,
+    )
+
+
+@dataclass(frozen=True)
+class SplicedResult:
+    documents: int
+    paragraphs: int
+    paragraph_macro_f1: float
+    inconclusive_rate: float
+    # Share of AI Paragraphs given an AI Verdict of either family.
+    ai_recall: float | None
+    # Human Paragraphs given an AI Verdict, and the Documents they make False accusations in.
+    paragraph_false_accusations: int
+    human_paragraphs: int
+    # Documents with at least one AI-flagged Paragraph. At k = 0 this is the Document-level
+    # False-accusation rate, with its 95% upper bound.
+    documents_flagged: int
+    documents_flagged_upper_95: float
+    # Among flagged Documents with AI text: the Stage 2 family is the inserted Source.
+    document_family_correct: float | None
+    # Among AI Paragraphs given an AI Verdict: the family after Stage 2, and each Paragraph's own
+    # family before Stage 2, so the effect of pooling is visible.
+    paragraph_family_correct: float | None
+    own_family_correct: float | None
+
+
+type SplicedEntry = tuple[SplicedDocument, list[Decision], AISource | None, list[ParagraphScore]]
+
+
+def _spliced_result(entries: Sequence[SplicedEntry]) -> SplicedResult:
+    truths: list[dict] = []
+    verdicts: list[Verdict] = []
+    family_hits = family_total = own_hits = 0
+    paragraph_false = humans = flagged_documents = document_family_hits = document_family_total = 0
+    ai_total = ai_flagged = 0
+    for document, decisions, family, scores in entries:
+        flagged = False
+        for block, (verdict, _, _), score in zip(document.paragraphs, decisions, scores, strict=True):
+            truths.append({"source": block.truth})
+            verdicts.append(verdict)
+            is_flagged = verdict in AI_SOURCES
+            flagged = flagged or is_flagged
+            if block.truth == "Human":
+                humans += 1
+                paragraph_false += is_flagged
+                continue
+            ai_total += 1
+            if is_flagged:
+                ai_flagged += 1
+                family_total += 1
+                family_hits += verdict == block.truth
+                own = "Claude" if score.p_claude_given_ai >= 0.5 else "ChatGPT"
+                own_hits += own == block.truth
+        flagged_documents += flagged
+        if flagged and document.source is not None:
+            document_family_total += 1
+            document_family_hits += family == document.source
+    n = len(entries)
+    return SplicedResult(
+        documents=n, paragraphs=len(truths),
+        paragraph_macro_f1=float(_macro_f1(truths, verdicts)),
+        inconclusive_rate=sum(v == "Inconclusive" for v in verdicts) / len(verdicts),
+        ai_recall=ai_flagged / ai_total if ai_total else None,
+        paragraph_false_accusations=paragraph_false, human_paragraphs=humans,
+        documents_flagged=flagged_documents,
+        documents_flagged_upper_95=1.0 if flagged_documents == n
+        else float(beta.ppf(0.95, flagged_documents + 1, n - flagged_documents)),
+        document_family_correct=document_family_hits / document_family_total if document_family_total else None,
+        paragraph_family_correct=family_hits / family_total if family_total else None,
+        own_family_correct=own_hits / family_total if family_total else None,
+    )
+
+
+def evaluate_spliced(
+    scorer: Scorer, documents: Sequence[SplicedDocument], settings: DecisionSettings,
+) -> dict[str, SplicedResult]:
+    """Paragraph- and Document-level results on Spliced documents (ticket 12).
+
+    Keys: "k=<k>" for each k, and the mixes "none" (k = 0), "some" (0 < k < n) and "all" (k = n).
+    Each distinct Paragraph text is scored once.
+    """
+    if not documents:
+        raise ValueError("Spliced evaluation needs at least one Document.")
+    texts = list(dict.fromkeys(block.text for document in documents for block in document.paragraphs))
+    scored = scorer.score(texts)
+    if len(scored) != len(texts):
+        raise ValueError("Scorer must return one score per Paragraph.")
+    by_text = dict(zip(texts, scored, strict=True))
+    entries = []
+    for document in documents:
+        paragraph_texts = [block.text for block in document.paragraphs]
+        scores = [by_text[text] for text in paragraph_texts]
+        decisions, family, _ = decide_document(paragraph_texts, scores, settings)
+        entries.append((document, decisions, family, scores))
+
+    groups: dict[str, list[SplicedEntry]] = defaultdict(list)
+    for entry in entries:
+        document = entry[0]
+        groups[f"k={document.k}"].append(entry)
+        mix = "none" if document.k == 0 else "all" if document.k == document.n else "some"
+        groups[mix].append(entry)
+    order = sorted((key for key in groups if key.startswith("k=")), key=lambda key: int(key[2:]))
+    order += [key for key in ("none", "some", "all") if key in groups]
+    return {key: _spliced_result(groups[key]) for key in order}
+
+
+@dataclass(frozen=True)
+class StressResult:
+    paragraphs: int
+    verdicts: dict[str, int]
+    # Share of Paragraphs given a Claude or ChatGPT Verdict, and Inconclusive.
+    ai_share: float
+    inconclusive_share: float
+
+
+def evaluate_stress(
+    scorer: Scorer, items: Sequence[Mapping[str, str]], settings: DecisionSettings,
+) -> dict[str, StressResult]:
+    """Verdict distributions on Stress-test Paragraphs (ticket 16).
+
+    Each item has "text", "set" (such as "polished", or "original" for the unpolished Paragraph)
+    and "cohort". Results are grouped by set and by set and cohort, so polished L2 and polished
+    native writing are reported separately. Each distinct text is scored once.
+    """
+    if not items:
+        raise ValueError("Stress evaluation needs at least one Paragraph.")
+    texts = list(dict.fromkeys(item["text"] for item in items))
+    scored = dict(zip(texts, scorer.score(texts), strict=True))
+    groups: dict[str, list[Verdict]] = defaultdict(list)
+    for item in items:
+        verdict = decide(item["text"], scored[item["text"]], settings)[0]
+        groups[item["set"]].append(verdict)
+        groups[f"{item['set']} {item['cohort']}"].append(verdict)
+    return {
+        name: StressResult(
+            len(verdicts), dict(Counter(verdicts)),
+            sum(v in AI_SOURCES for v in verdicts) / len(verdicts),
+            sum(v == "Inconclusive" for v in verdicts) / len(verdicts),
+        )
+        for name, verdicts in sorted(groups.items())
+    }

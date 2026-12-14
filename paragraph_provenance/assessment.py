@@ -1,13 +1,15 @@
 import json
 import math
+import os
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
+from .documents import DocumentError, prepare_document
 from .generation import AISource, Source
 from .scoring import ParagraphScore, Scorer
-from .text import Block, prepare_blocks
+from .text import Block
 
 
 DISCLAIMER = (
@@ -169,17 +171,19 @@ def decide_document(
     return decisions, family, family_confidence
 
 
-def assess(document: str, scorer: Scorer, settings: DecisionSettings) -> DocumentAssessment:
-    """Assess the prose Paragraphs in pasted text."""
+def assess(
+    document: str | os.PathLike[str], scorer: Scorer, settings: DecisionSettings,
+) -> DocumentAssessment:
+    """Assess the prose Paragraphs in pasted text or a .txt / .docx Document."""
     if getattr(scorer, "ablation_only", False):
         raise ValueError(
             "Perplexity ablation scorers are for evaluation only and cannot be used in assess."
         )
-    prepared = prepare_blocks(document)
-    if not prepared:
-        raise ValueError("The Document contains no prose Paragraphs.")
+    prepared = prepare_document(document)
     paragraphs = [text for block, text in prepared if not block.not_assessed]
-    scores = scorer.score(paragraphs) if paragraphs else ()
+    if not paragraphs:
+        raise DocumentError("The Document contains no prose Paragraphs.")
+    scores = scorer.score(paragraphs)
     decisions, family, family_confidence = decide_document(paragraphs, scores, settings)
 
     results = []

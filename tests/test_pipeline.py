@@ -379,9 +379,8 @@ class WalkingSkeletonTests(unittest.TestCase):
         result = assess(document, scorer, DecisionSettings())
         self.assertEqual([item.block.kind for item in result.blocks[:2]], ["empty-after-normalization"] * 2)
         self.assertEqual([item.verdict for item in result.blocks], [None, None, "Human"])
-        result = assess("Generic_Name", StubScorer({}), DecisionSettings())
-        self.assertEqual(result.blocks[0].block.kind, "empty-after-normalization")
-        self.assertIsNone(result.blocks[0].verdict)
+        with self.assertRaisesRegex(ValueError, "no prose"):
+            assess("Generic_Name", StubScorer({}), DecisionSettings())
 
     def test_typography_and_markers_at_assessment(self):
         from paragraph_provenance.assessment import DecisionSettings, assess

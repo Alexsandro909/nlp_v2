@@ -1,11 +1,13 @@
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 
 from scipy.stats import beta
 
-from .assessment import Decision, DecisionSettings, Verdict, decide, decide_document
+from .assessment import (
+    Decision, DecisionSettings, Verdict, decide, decide_document, stage_one_decisions,
+)
 from .confounds import CONFOUND_NAMES, ConfoundScorer
 from .dataset import FrozenDataset, ParagraphRow
 from .generation import AI_SOURCES, SOURCES, AISource
@@ -32,6 +34,26 @@ type Breakdown = dict[str, dict[str, FalseAccusationRate]]
 
 
 @dataclass(frozen=True)
+class SmoothingComparison:
+    """False-accusation and Spliced-document results with and without smoothing (ticket 13)."""
+    false_accusations_without_smoothing: dict[EvalSet, Breakdown]
+    false_accusations_with_smoothing: dict[EvalSet, Breakdown]
+    macro_f1_without_smoothing: dict[EvalSet, float]
+    macro_f1_with_smoothing: dict[EvalSet, float]
+    inconclusive_rate_without_smoothing: dict[EvalSet, float]
+    inconclusive_rate_with_smoothing: dict[EvalSet, float]
+    spliced_without_smoothing: "dict[str, SplicedResult] | None" = None
+    spliced_with_smoothing: "dict[str, SplicedResult] | None" = None
+
+
+@dataclass(frozen=True)
+class SplicedSmoothingComparison:
+    """Spliced-document results side by side with and without smoothing (ticket 13)."""
+    without_smoothing: "dict[str, SplicedResult]"
+    with_smoothing: "dict[str, SplicedResult]"
+
+
+@dataclass(frozen=True)
 class EvaluationReport:
     macro_f1: dict[EvalSet, float]
     false_accusations: dict[EvalSet, Breakdown]
@@ -41,6 +63,10 @@ class EvaluationReport:
     top_tfidf_features: tuple[TfidfFeature, ...]
     # Share of Paragraphs given Inconclusive, per evaluation set (ticket 09).
     inconclusive_rate: dict[EvalSet, float] = field(default_factory=dict)
+    # Spliced-document results under `settings`, when `spliced_documents` is passed to `evaluate`.
+    spliced: "dict[str, SplicedResult] | None" = None
+    # With vs without neighbour-score smoothing (ticket 13), populated when smoothing is configured.
+    smoothing_comparison: SmoothingComparison | None = None
 
 
 def _breakdown(rows: Sequence[ParagraphRow], verdicts: Sequence[Verdict]) -> Breakdown:
@@ -84,16 +110,46 @@ def _breakdown(rows: Sequence[ParagraphRow], verdicts: Sequence[Verdict]) -> Bre
     return result
 
 
-def _verdicts(
-    scorer: Scorer, rows: Sequence[ParagraphRow], settings: DecisionSettings,
-) -> list[Verdict]:
+def _score_rows(scorer: Scorer, rows: Sequence[ParagraphRow]) -> Sequence[ParagraphScore]:
     scores = (
         scorer.score_rows(rows) if isinstance(scorer, ConfoundScorer)
         else scorer.score([row["text"] for row in rows])
     )
     if len(scores) != len(rows):
         raise ValueError("Scorer must return one score per Paragraph.")
-    return [decide(row["text"], score, settings)[0] for row, score in zip(rows, scores, strict=True)]
+    return scores
+
+
+def _verdicts_from_scores(
+    rows: Sequence[ParagraphRow],
+    scores: Sequence[ParagraphScore],
+    settings: DecisionSettings,
+) -> list[Verdict]:
+    if settings.smoothing is None:
+        return [decide(row["text"], score, settings)[0] for row, score in zip(rows, scores, strict=True)]
+    # Smooth per essay in document order, isolating each Source so Matched-triplet counterparts
+    # from the same essay never cross-contaminate one another.
+    groups: dict[tuple[str, str, str], list[int]] = defaultdict(list)
+    for index, row in enumerate(rows):
+        meta = row["metadata"]
+        groups[(meta["corpus"], meta["essay_id"], row["source"])].append(index)
+    verdicts: list[Verdict] = ["Inconclusive"] * len(rows)
+    for indices in groups.values():
+        ordered = sorted(indices, key=lambda i: (rows[i]["position"], i))
+        decisions, _ = stage_one_decisions(
+            [rows[i]["text"] for i in ordered],
+            [scores[i] for i in ordered],
+            settings,
+        )
+        for i, (verdict, _, _) in zip(ordered, decisions, strict=True):
+            verdicts[i] = verdict
+    return verdicts
+
+
+def _verdicts(
+    scorer: Scorer, rows: Sequence[ParagraphRow], settings: DecisionSettings,
+) -> list[Verdict]:
+    return _verdicts_from_scores(rows, _score_rows(scorer, rows), settings)
 
 
 def _macro_f1(rows: Sequence[ParagraphRow], verdicts: Sequence[Verdict]) -> Fraction:
@@ -118,6 +174,7 @@ def evaluate(
     *,
     confounds: Mapping[str, Scorer] | None = None,
     gate: PilotGateConfig | None = None,
+    spliced_documents: Sequence[SplicedDocument] | None = None,
 ) -> EvaluationReport:
     top_features: tuple[TfidfFeature, ...] = ()
     if gate is not None:
@@ -127,23 +184,35 @@ def evaluate(
             raise ValueError("The pilot gate must use a requested held-out evaluation set.")
         top_features = tuple(scorer.top_features(gate.top_features_per_source))
 
+    has_smoothing = settings.smoothing is not None
+    unsmoothed_settings = replace(settings, smoothing=None) if has_smoothing else settings
+
     macro_f1: dict[EvalSet, float] = {}
     false_accusations: dict[EvalSet, Breakdown] = {}
     confound_macro_f1: dict[EvalSet, dict[str, float]] = {}
     margins: dict[EvalSet, float] = {}
     inconclusive: dict[EvalSet, float] = {}
+    unsmoothed_macro_f1: dict[EvalSet, float] = {}
+    unsmoothed_false_accusations: dict[EvalSet, Breakdown] = {}
+    unsmoothed_inconclusive: dict[EvalSet, float] = {}
     rules = None
     for split in eval_sets:
         rows = frozen_dataset.paragraphs_for(split)
         if not rows:
             raise ValueError(f"Evaluation split {split!r} contains no Paragraphs.")
-        verdicts = _verdicts(scorer, rows, settings)
+        scores = _score_rows(scorer, rows)
+        verdicts = _verdicts_from_scores(rows, scores, settings)
         model_f1 = _macro_f1(rows, verdicts)
         macro_f1[split] = float(model_f1)
         inconclusive[split] = sum(verdict == "Inconclusive" for verdict in verdicts) / len(rows)
         false_accusations[split] = _breakdown(rows, verdicts)
+        if has_smoothing:
+            raw_verdicts = _verdicts_from_scores(rows, scores, unsmoothed_settings)
+            unsmoothed_macro_f1[split] = float(_macro_f1(rows, raw_verdicts))
+            unsmoothed_inconclusive[split] = sum(v == "Inconclusive" for v in raw_verdicts) / len(rows)
+            unsmoothed_false_accusations[split] = _breakdown(rows, raw_verdicts)
         baseline_f1 = {
-            name: _macro_f1(rows, _verdicts(baseline, rows, settings))
+            name: _macro_f1(rows, _verdicts(baseline, rows, unsmoothed_settings))
             for name, baseline in (confounds or {}).items()
         }
         if baseline_f1:
@@ -157,8 +226,31 @@ def evaluate(
                 Fraction(native.writer_accused, native.writer_trials) if native else None,
                 Fraction(l2.writer_accused, l2.writer_trials) if l2 else None,
             )
+
+    spliced_result: dict[str, SplicedResult] | None = None
+    smoothing_comparison: SmoothingComparison | None = None
+    if has_smoothing:
+        spliced_without: dict[str, SplicedResult] | None = None
+        if spliced_documents is not None:
+            spliced_comp = evaluate_spliced_comparison(scorer, spliced_documents, settings)
+            spliced_without = spliced_comp.without_smoothing
+            spliced_result = spliced_comp.with_smoothing
+        smoothing_comparison = SmoothingComparison(
+            false_accusations_without_smoothing=unsmoothed_false_accusations,
+            false_accusations_with_smoothing=false_accusations,
+            macro_f1_without_smoothing=unsmoothed_macro_f1,
+            macro_f1_with_smoothing=macro_f1,
+            inconclusive_rate_without_smoothing=unsmoothed_inconclusive,
+            inconclusive_rate_with_smoothing=inconclusive,
+            spliced_without_smoothing=spliced_without,
+            spliced_with_smoothing=spliced_result,
+        )
+    elif spliced_documents is not None:
+        spliced_result = evaluate_spliced(scorer, spliced_documents, settings)
+
     return EvaluationReport(
         macro_f1, false_accusations, confound_macro_f1, margins, rules, top_features, inconclusive,
+        spliced=spliced_result, smoothing_comparison=smoothing_comparison,
     )
 
 
@@ -232,21 +324,23 @@ def _spliced_result(entries: Sequence[SplicedEntry]) -> SplicedResult:
     )
 
 
-def evaluate_spliced(
-    scorer: Scorer, documents: Sequence[SplicedDocument], settings: DecisionSettings,
-) -> dict[str, SplicedResult]:
-    """Paragraph- and Document-level results on Spliced documents (ticket 12).
-
-    Keys: "k=<k>" for each k, and the mixes "none" (k = 0), "some" (0 < k < n) and "all" (k = n).
-    Each distinct Paragraph text is scored once.
-    """
+def _score_spliced_texts(
+    scorer: Scorer, documents: Sequence[SplicedDocument],
+) -> dict[str, ParagraphScore]:
     if not documents:
         raise ValueError("Spliced evaluation needs at least one Document.")
     texts = list(dict.fromkeys(block.text for document in documents for block in document.paragraphs))
     scored = scorer.score(texts)
     if len(scored) != len(texts):
         raise ValueError("Scorer must return one score per Paragraph.")
-    by_text = dict(zip(texts, scored, strict=True))
+    return dict(zip(texts, scored, strict=True))
+
+
+def _evaluate_spliced_from_scores(
+    documents: Sequence[SplicedDocument],
+    by_text: Mapping[str, ParagraphScore],
+    settings: DecisionSettings,
+) -> dict[str, SplicedResult]:
     entries = []
     for document in documents:
         paragraph_texts = [block.text for block in document.paragraphs]
@@ -263,6 +357,30 @@ def evaluate_spliced(
     order = sorted((key for key in groups if key.startswith("k=")), key=lambda key: int(key[2:]))
     order += [key for key in ("none", "some", "all") if key in groups]
     return {key: _spliced_result(groups[key]) for key in order}
+
+
+def evaluate_spliced(
+    scorer: Scorer, documents: Sequence[SplicedDocument], settings: DecisionSettings,
+) -> dict[str, SplicedResult]:
+    """Paragraph- and Document-level results on Spliced documents (ticket 12).
+
+    Keys: "k=<k>" for each k, and the mixes "none" (k = 0), "some" (0 < k < n) and "all" (k = n).
+    Each distinct Paragraph text is scored once.
+    """
+    return _evaluate_spliced_from_scores(documents, _score_spliced_texts(scorer, documents), settings)
+
+
+def evaluate_spliced_comparison(
+    scorer: Scorer, documents: Sequence[SplicedDocument], settings: DecisionSettings,
+) -> SplicedSmoothingComparison:
+    """Spliced-document results side by side without and with smoothing (ticket 13).
+
+    Each distinct Paragraph text is scored once.
+    """
+    by_text = _score_spliced_texts(scorer, documents)
+    without = _evaluate_spliced_from_scores(documents, by_text, replace(settings, smoothing=None))
+    with_smoothing = _evaluate_spliced_from_scores(documents, by_text, settings)
+    return SplicedSmoothingComparison(without_smoothing=without, with_smoothing=with_smoothing)
 
 
 @dataclass(frozen=True)

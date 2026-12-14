@@ -175,6 +175,10 @@ def assess(
     document: str | os.PathLike[str], scorer: Scorer, settings: DecisionSettings,
 ) -> DocumentAssessment:
     """Assess the prose Paragraphs in pasted text or a .txt / .docx Document."""
+    if getattr(scorer, "ablation_only", False):
+        raise ValueError(
+            "Perplexity ablation scorers are for evaluation only and cannot be used in assess."
+        )
     prepared = prepare_document(document)
     paragraphs = [text for block, text in prepared if not block.not_assessed]
     if not paragraphs:

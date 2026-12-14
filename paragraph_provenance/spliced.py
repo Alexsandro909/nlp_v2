@@ -13,6 +13,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from random import Random
+from typing import Literal
 
 from .corpus import DocumentMetadata
 from .dataset import FrozenDataset, ParagraphRow
@@ -20,6 +21,7 @@ from .generation import AI_SOURCES, AISource, Source
 from .splits import EvalSet
 
 type EssayKey = tuple[str, str]
+type TrainingSplit = Literal["train", "validation"]
 
 
 @dataclass(frozen=True)
@@ -53,19 +55,22 @@ def _essay(row: ParagraphRow) -> EssayKey:
 
 def eligible_essays(
     dataset: FrozenDataset, split: EvalSet = "test", exclude: Sequence[EvalSet] = ("unseen-model",),
-    *, allow_gaps: bool = False,
+    *, allow_gaps: bool = False, allow_training: bool = False,
 ) -> dict[EssayKey, list[ParagraphRow]]:
-    """Essays of a held-out split whose every assessed Paragraph has a complete triplet.
+    """Essays of a split whose every assessed Paragraph has a complete triplet.
 
     Returns each essay's rows (Human, Not-assessed and both AI counterparts) in document order.
-    Essays touching an excluded slice are left out: the unseen-model slice's counterparts come
-    from held-out models, so mixing them in would blur what a Spliced document measures.
+    By default only held-out splits are allowed so evaluation never touches training essays; pass
+    `allow_training=True` (or use `build_training_spliced_documents`) when fitting smoothing on
+    the training side. Essays touching an excluded slice are left out: the unseen-model slice's
+    counterparts come from held-out models, so mixing them in would blur what a Spliced document
+    measures.
 
     With `allow_gaps`, an essay with Incomplete triplets is kept without those Paragraphs. Their
     Human text left the dataset with them, so the Document is the essay minus those Paragraphs.
     Most multi-Paragraph essays have at least one Incomplete triplet.
     """
-    if split in ("train", "validation"):
+    if split in ("train", "validation") and not allow_training:
         raise ValueError("Spliced documents are built only from held-out essays.")
     in_split = {row["paragraph_id"] for row in dataset.paragraphs_for(split)}
     excluded = {pid for name in exclude for pid in dataset.test_slices.get(name, ())}
@@ -96,9 +101,13 @@ def eligible_essays(
 def build_spliced_documents(
     dataset: FrozenDataset, split: EvalSet = "test", *, seed: int = 0,
     exclude: Sequence[EvalSet] = ("unseen-model",), allow_gaps: bool = False,
+    allow_training: bool = False,
 ) -> list[SplicedDocument]:
     documents = []
-    for essay, rows in sorted(eligible_essays(dataset, split, exclude, allow_gaps=allow_gaps).items()):
+    essays = eligible_essays(
+        dataset, split, exclude, allow_gaps=allow_gaps, allow_training=allow_training,
+    )
+    for essay, rows in sorted(essays.items()):
         humans = [r for r in rows if r["source"] == "Human"]
         counterparts = {(r["triplet_id"], r["source"]): r["text"] for r in rows if r["source"] != "Human"}
         assessed = [i for i, r in enumerate(humans) if not r["not_assessed"]]
@@ -123,3 +132,15 @@ def build_spliced_documents(
                 tuple(blocks), metadata,
             ))
     return documents
+
+
+def build_training_spliced_documents(
+    dataset: FrozenDataset, split: TrainingSplit = "train", *, seed: int = 0,
+    allow_gaps: bool = False,
+) -> list[SplicedDocument]:
+    """Build Spliced documents strictly from the training side (`train` or `validation`)."""
+    if split not in ("train", "validation"):
+        raise ValueError("Training Spliced documents must come from the 'train' or 'validation' split.")
+    return build_spliced_documents(
+        dataset, split, seed=seed, exclude=(), allow_gaps=allow_gaps, allow_training=True,
+    )

@@ -1,7 +1,7 @@
 import json
 import math
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -9,6 +9,7 @@ from typing import Literal
 from .documents import DocumentError, prepare_document
 from .generation import AISource, Source
 from .scoring import ParagraphScore, Scorer
+from .smoothing import SmoothingSettings, smooth_scores
 from .text import Block
 
 
@@ -44,6 +45,9 @@ class DecisionSettings:
     # Stage 2 (ticket 12, ADR-0002): an AI-flagged Paragraph keeps its own AI family, instead of
     # the Document's, only when its own P(that family | AI) reaches this.
     strong_disagreement: float = 0.99
+    # Stage 1 neighbour-score smoothing (ticket 13): adjusts calibrated P(AI) across a Document
+    # using neighbours' scores only, never their text. None disables smoothing.
+    smoothing: SmoothingSettings | None = None
 
     def __post_init__(self) -> None:
         if self.temperature <= 0:
@@ -55,6 +59,10 @@ class DecisionSettings:
             if not bands or any(a[0] >= b[0] for a, b in zip(bands, bands[1:])):
                 raise ValueError("Length bands must be nonempty and strictly ascending.")
             object.__setattr__(self, "length_thresholds", bands)
+        if isinstance(self.smoothing, Mapping):
+            object.__setattr__(self, "smoothing", SmoothingSettings(**self.smoothing))
+        elif self.smoothing is not None and not isinstance(self.smoothing, SmoothingSettings):
+            raise TypeError("smoothing must be a SmoothingSettings instance or None.")
         thresholds = [self.ai_threshold, *(t for _, t in self.length_thresholds or ())]
         if self.human_threshold is not None and self.human_threshold > min(thresholds):
             raise ValueError("The Human threshold cannot exceed the AI threshold.")
@@ -110,11 +118,9 @@ def _leading(score: ParagraphScore, p_ai: float) -> tuple[Source, float]:
     return "ChatGPT", p_ai * (1 - score.p_claude_given_ai)
 
 
-def decide(
-    text: str, score: ParagraphScore, settings: DecisionSettings,
+def _decide_calibrated(
+    text: str, p_ai: float, score: ParagraphScore, settings: DecisionSettings,
 ) -> tuple[Verdict, float, InconclusiveReason | None]:
-    """Give one Paragraph's Verdict, Confidence and, for Inconclusive, the reason."""
-    p_ai = calibrate(score.p_ai, settings.temperature)
     source, confidence = _leading(score, p_ai)
     words = len(text.split())
     if words < settings.minimum_words:
@@ -131,6 +137,14 @@ def decide(
     return "Inconclusive", confidence, "low-confidence"
 
 
+def decide(
+    text: str, score: ParagraphScore, settings: DecisionSettings,
+) -> tuple[Verdict, float, InconclusiveReason | None]:
+    """Give one Paragraph's Verdict, Confidence and, for Inconclusive, the reason."""
+    p_ai = calibrate(score.p_ai, settings.temperature)
+    return _decide_calibrated(text, p_ai, score, settings)
+
+
 type Decision = tuple[Verdict, float, InconclusiveReason | None]
 
 
@@ -139,10 +153,26 @@ def _log_odds(p: float) -> float:
     return math.log(p / (1 - p))
 
 
+def stage_one_decisions(
+    texts: Sequence[str], scores: Sequence[ParagraphScore], settings: DecisionSettings,
+) -> tuple[list[Decision], list[float]]:
+    """Stage 1 decisions for a Document's Paragraphs, applying smoothing before thresholds."""
+    if len(texts) != len(scores):
+        raise ValueError("Scorer must return one score per Paragraph.")
+    calibrated = [calibrate(score.p_ai, settings.temperature) for score in scores]
+    if settings.smoothing is not None:
+        calibrated = smooth_scores(calibrated, settings.smoothing)
+    decisions = [
+        _decide_calibrated(text, p_ai, score, settings)
+        for text, p_ai, score in zip(texts, calibrated, scores, strict=True)
+    ]
+    return decisions, calibrated
+
+
 def decide_document(
     texts: Sequence[str], scores: Sequence[ParagraphScore], settings: DecisionSettings,
 ) -> tuple[list[Decision], AISource | None, float | None]:
-    """Stage 1 per Paragraph, then Stage 2: one AI family for the Document (ADR-0002).
+    """Stage 1 per Paragraph (with optional smoothing), then Stage 2: one AI family (ADR-0002).
 
     Stage 2 averages the Claude-vs-ChatGPT log-odds of every AI-flagged Paragraph. The Document's
     family is the side the average falls on, with Confidence sigmoid(|average|). Each AI-flagged
@@ -150,9 +180,7 @@ def decide_document(
     own P(other family | AI) reaches the strong-disagreement threshold, when it keeps its own.
     A Document with no AI-flagged Paragraph has no family.
     """
-    if len(texts) != len(scores):
-        raise ValueError("Scorer must return one score per Paragraph.")
-    decisions = [decide(text, score, settings) for text, score in zip(texts, scores, strict=True)]
+    decisions, calibrated = stage_one_decisions(texts, scores, settings)
     flagged = [i for i, (verdict, _, _) in enumerate(decisions) if verdict in ("Claude", "ChatGPT")]
     if not flagged:
         return decisions, None, None
@@ -161,7 +189,7 @@ def decide_document(
     other: AISource = "ChatGPT" if family == "Claude" else "Claude"
     family_confidence = 1 / (1 + math.exp(-abs(average)))
     for i in flagged:
-        p_ai = calibrate(scores[i].p_ai, settings.temperature)
+        p_ai = calibrated[i]
         own_claude = scores[i].p_claude_given_ai
         p_other = 1 - own_claude if family == "Claude" else own_claude
         if p_other >= settings.strong_disagreement:

@@ -171,6 +171,10 @@ def decide_document(
 
 def assess(document: str, scorer: Scorer, settings: DecisionSettings) -> DocumentAssessment:
     """Assess the prose Paragraphs in pasted text."""
+    if getattr(scorer, "ablation_only", False):
+        raise ValueError(
+            "Perplexity ablation scorers are for evaluation only and cannot be used in assess."
+        )
     prepared = prepare_blocks(document)
     if not prepared:
         raise ValueError("The Document contains no prose Paragraphs.")

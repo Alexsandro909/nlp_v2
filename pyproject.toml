@@ -6,29 +6,37 @@ dependencies = [
     "anthropic>=2.10.0",
     "gradio>=6.33.0",
     "openai>=3.55.1",
+    "protobuf>=5",
     "python-docx>=1.2.0",
+    "safetensors>=0.4",
     "scikit-learn>=1.7,<2",
     "scipy>=1.11,<2",
+    "sentencepiece>=0.2",
+    "streamlit>=1.42,<2",
+    "torch>=2.7",
+    "transformers>=5.0",
 ]
 
 [tool.uv]
 package = false
 
 [project.optional-dependencies]
-deberta = [
-    "torch>=2.7",
-    "transformers>=4.50",
-    "sentencepiece>=0.2",
-    "protobuf>=5",
-]
-streamlit = [
-    "streamlit>=1.42,<2",
-]
+# Kept as empty extras for backward compatibility with existing `uv run --extra deberta` commands.
+deberta = []
+streamlit = []
 
 [tool.uv.sources]
-torch = [{ index = "pytorch-cu128" }]
+torch = [
+    { index = "pytorch-cu128", marker = "sys_platform == 'win32'" },
+    { index = "pytorch-cpu", marker = "sys_platform != 'win32'" },
+]
 
 [[tool.uv.index]]
 name = "pytorch-cu128"
 url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
 explicit = true

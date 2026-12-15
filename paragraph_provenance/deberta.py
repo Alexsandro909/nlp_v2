@@ -116,13 +116,43 @@ class DebertaScorer:
         (model_dir / TRAINING_FILE).write_text(text, encoding="utf-8")
 
     @classmethod
-    def load(cls, model_dir: Path, device: str | None = None) -> "DebertaScorer":
+    def load(
+        cls,
+        model_dir: Path,
+        device: str | None = None,
+        *,
+        dtype: str | torch.dtype | None = None,
+        batch_size: int = 32,
+    ) -> "DebertaScorer":
         record = json.loads((model_dir / TRAINING_FILE).read_text(encoding="utf-8"))
         settings = record["settings"]
         target = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
-        model = AutoModelForSequenceClassification.from_pretrained(model_dir, dtype=torch.float32).to(target)
+        resolved_dtype = _resolve_dtype(dtype)
+        model = AutoModelForSequenceClassification.from_pretrained(
+            model_dir, dtype=resolved_dtype,
+        ).to(target)
         tokenizer = AutoTokenizer.from_pretrained(model_dir)
-        return cls(model, tokenizer, settings["max_length"], bf16=settings["bf16"])
+        return cls(
+            model, tokenizer, settings["max_length"],
+            bf16=settings["bf16"], batch_size=batch_size,
+        )
+
+
+def _resolve_dtype(dtype: str | torch.dtype | None) -> torch.dtype:
+    if dtype is None:
+        return torch.float32
+    if isinstance(dtype, torch.dtype):
+        return dtype
+    mapping = {
+        "float32": torch.float32,
+        "fp32": torch.float32,
+        "bfloat16": torch.bfloat16,
+        "bf16": torch.bfloat16,
+    }
+    key = dtype.strip().lower()
+    if key not in mapping:
+        raise ValueError(f"Unsupported DeBERTa dtype {dtype!r}; choose float32 or bfloat16.")
+    return mapping[key]
 
 
 def runtime_versions() -> dict[str, str]:

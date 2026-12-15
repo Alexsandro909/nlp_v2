@@ -21,6 +21,9 @@ deberta = [
     "sentencepiece>=0.2",
     "protobuf>=5",
 ]
+streamlit = [
+    "streamlit>=1.42,<2",
+]
 
 [tool.uv.sources]
 torch = [{ index = "pytorch-cu128" }]

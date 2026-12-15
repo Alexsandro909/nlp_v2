@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+.streamlit/secrets.toml
 
 # Corpora and generated data stay private (ADR-0003)
 /data/

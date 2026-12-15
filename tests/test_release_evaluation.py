@@ -825,6 +825,11 @@ class ReleaseReportCLITests(unittest.TestCase):
             self.assertIn("AI-Polished Human Prose", markdown)
             self.assertIn("Unseen AI Models", markdown)
             self.assertIn("Perplexity Ablation Comparison", markdown)
+            self.assertIn("Docs Flagged", markdown)
+            self.assertNotIn("Doc FA", markdown)
+            self.assertIn("Non-ELL / Control FA", markdown)
+            self.assertNotIn("Native Writer FA", markdown)
+            self.assertIn("Asian L2 subset", markdown)
             self.assertNotIn("DO_NOT_LEAK_POLISH_CORPUS_TEXT", markdown)
             self.assertNotIn("DO_NOT_LEAK_UNSEEN_CORPUS_TEXT", markdown)
 

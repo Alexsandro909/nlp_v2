@@ -13,90 +13,28 @@ artifact reports (`gate-report.json`, `scorer-comparison.json`, `spliced-eval.js
 
 import argparse
 import json
-import pickle
 import shlex
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from paragraph_provenance.assessment import DECISION_FILE, DecisionSettings  # noqa: E402
-from paragraph_provenance.confounds import CONFOUND_NAMES, train_confounds  # noqa: E402
+from paragraph_provenance.assessment import DecisionSettings  # noqa: E402
 from paragraph_provenance.dataset import FrozenDataset  # noqa: E402
 from paragraph_provenance.evaluation import ReleaseCriterionConfig, evaluate  # noqa: E402
 from paragraph_provenance.release_report import (  # noqa: E402
-    SupplementaryArtifacts,
     build_release_report,
     load_supplementary_artifacts,
     render_release_report,
 )
 from paragraph_provenance.spliced import build_spliced_documents, eligible_essays  # noqa: E402
 from paragraph_provenance.splits import EVAL_SLICES, SPLITS, EvalSet  # noqa: E402
-
-
-def _load_confounds_and_tfidf(
-    output_dir: Path, dataset: FrozenDataset,
-) -> tuple[dict[str, Any] | None, Any | None]:
-    models_path = output_dir / "models.pkl"
-    confounds = None
-    tfidf = None
-    if models_path.is_file():
-        with models_path.open("rb") as handle:
-            saved = pickle.load(handle)
-        if saved.get("dataset_hash") == dataset.input_hash:
-            scorers = saved.get("scorers", {})
-            if all(name in scorers for name in CONFOUND_NAMES):
-                confounds = {name: scorers[name] for name in CONFOUND_NAMES}
-            tfidf = scorers.get("tfidf")
-    if confounds is None and dataset.paragraphs_for("train"):
-        confounds = train_confounds(dataset)
-    return confounds, tfidf
-
-
-def _load_main_scorer(
-    output_dir: Path,
-    dataset: FrozenDataset,
-    choice: str,
-    tfidf: Any | None,
-    device: str | None,
-) -> tuple[str, Any, dict[str, Any] | None]:
-    deberta_dir = output_dir / "deberta"
-    training_path = deberta_dir / "training.json"
-    if choice in ("auto", "deberta") and training_path.is_file():
-        record = json.loads(training_path.read_text(encoding="utf-8"))
-        if record.get("dataset_hash") == dataset.input_hash:
-            from paragraph_provenance.deberta import DebertaScorer
-
-            return "deberta", DebertaScorer.load(deberta_dir, device=device), record
-        if choice == "deberta":
-            raise SystemExit("Saved DeBERTa model belongs to a different dataset hash.")
-    elif choice == "deberta":
-        raise SystemExit(f"No saved DeBERTa model found in {deberta_dir}.")
-
-    if tfidf is not None:
-        return "tfidf", tfidf, None
-    raise SystemExit(
-        f"No matching saved model (deberta/ or models.pkl) found in {output_dir} "
-        f"for dataset hash {dataset.input_hash}."
-    )
-
-
-def _load_decision_settings(
-    output_dir: Path,
-    model_name: str,
-    supplementary: SupplementaryArtifacts,
-) -> DecisionSettings:
-    if model_name == "deberta" and (output_dir / "deberta" / DECISION_FILE).is_file():
-        return DecisionSettings.load(output_dir / "deberta")
-    if (output_dir / DECISION_FILE).is_file():
-        return DecisionSettings.load(output_dir)
-    if supplementary.scorer_comparison:
-        entry = (supplementary.scorer_comparison.get("results") or {}).get(model_name)
-        if entry and "band_settings" in entry:
-            return DecisionSettings(**entry["band_settings"])
-    return DecisionSettings()
+from scripts._artifacts import (  # noqa: E402
+    load_confounds_and_tfidf,
+    load_decision_settings,
+    load_main_scorer,
+)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -114,11 +52,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     dataset = FrozenDataset.load(args.output_dir)
     supplementary = load_supplementary_artifacts(args.output_dir, dataset.input_hash)
-    confounds, tfidf = _load_confounds_and_tfidf(args.output_dir, dataset)
-    model_name, main_scorer, model_metadata = _load_main_scorer(
+    confounds, tfidf = load_confounds_and_tfidf(
+        args.output_dir, dataset, train_missing_confounds=True,
+    )
+    model_name, main_scorer, model_metadata = load_main_scorer(
         args.output_dir, dataset, args.scorer, tfidf, args.device,
     )
-    decision_settings = _load_decision_settings(args.output_dir, model_name, supplementary)
+    decision_settings = load_decision_settings(
+        args.output_dir, model_name, supplementary.scorer_comparison,
+    )
 
     candidate_splits: tuple[EvalSet, ...] = (
         *(("validation", "test") if args.skip_train else SPLITS),

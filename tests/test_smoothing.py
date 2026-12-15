@@ -6,9 +6,7 @@ import tempfile
 import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
-from unittest.mock import patch
 
-import paragraph_provenance.assessment as assessment_module
 from paragraph_provenance.assessment import DECISION_FILE, DecisionSettings, assess
 from paragraph_provenance.evaluation import (
     SmoothingComparison, SplicedSmoothingComparison, evaluate, evaluate_spliced_comparison,
@@ -63,19 +61,19 @@ class SmoothingFittingTests(unittest.TestCase):
             [0.05, 0.45, 0.05], [0.05, 0.40, 0.05],
             [0.95, 0.95, 0.05], [0.05, 0.05, 0.95],
         ]
-        labels = [
+        is_ai_flags = [
             [True, True, True], [True, True, True],
             [False, False, False], [False, False, False],
             [True, True, False], [False, False, True],
         ]
-        fitted = fit_smoothing_from_scores(scores, labels)
+        fitted = fit_smoothing_from_scores(scores, is_ai_flags)
         self.assertGreater(fitted.stay_probability, 0.60)
         self.assertLessEqual(fitted.stay_probability, 0.80)
 
     def test_fit_smoothing_from_scores_returns_no_op_when_neighbours_alternate(self):
         scores = [[0.7, 0.3, 0.7, 0.3], [0.3, 0.7, 0.3, 0.7]]
-        labels = [[True, False, True, False], [False, True, False, True]]
-        fitted = fit_smoothing_from_scores(scores, labels)
+        is_ai_flags = [[True, False, True, False], [False, True, False, True]]
+        fitted = fit_smoothing_from_scores(scores, is_ai_flags)
         self.assertEqual(fitted.stay_probability, 0.5)
 
     def test_training_spliced_documents_require_explicit_opt_in_and_refuse_held_out_splits(self):
@@ -189,47 +187,58 @@ class AssessmentSmoothingTests(unittest.TestCase):
         self.assertTrue(result.blocks[0].block.not_assessed)
         self.assertEqual([b.verdict for b in result.blocks[1:]], ["Claude", "Claude", "Claude"])
 
-    def test_smoother_receives_only_numeric_scores_and_no_neighbour_text(self):
+    def test_smoother_depends_only_on_numeric_scores_and_never_neighbour_text(self):
         alternate_neighbours = (
             "Completely unrelated prose about coastal tides and wooden lighthouses.",
             PARAGRAPHS[1],
             "Another distinct passage discussing alpine rail schedules in winter.",
         )
-        first_scorer = StubScorer({
+
+        class RecordingScorer(StubScorer):
+            def __init__(self, scores):
+                super().__init__(scores)
+                self.received_paragraphs: list[str] = []
+
+            def score(self, paragraphs):
+                self.received_paragraphs.extend(paragraphs)
+                return super().score(paragraphs)
+
+        first_scorer = RecordingScorer({
             PARAGRAPHS[0]: ParagraphScore(0.99, 0.9),
             PARAGRAPHS[1]: ParagraphScore(0.65, 0.9),
             PARAGRAPHS[2]: ParagraphScore(0.99, 0.9),
         })
-        second_scorer = StubScorer({
+        second_scorer = RecordingScorer({
             alternate_neighbours[0]: ParagraphScore(0.99, 0.9),
             alternate_neighbours[1]: ParagraphScore(0.65, 0.9),
             alternate_neighbours[2]: ParagraphScore(0.99, 0.9),
+        })
+        human_neighbour_scorer = RecordingScorer({
+            alternate_neighbours[0]: ParagraphScore(0.01, 0.5),
+            alternate_neighbours[1]: ParagraphScore(0.65, 0.9),
+            alternate_neighbours[2]: ParagraphScore(0.01, 0.5),
         })
         settings = DecisionSettings(
             ai_threshold=0.90, human_threshold=0.50,
             smoothing=SmoothingSettings(stay_probability=0.75),
         )
 
-        observed_calls: list[tuple] = []
-        original_smooth = assessment_module.smooth_scores
+        first = assess("\n\n".join(PARAGRAPHS), first_scorer, settings)
+        second = assess("\n\n".join(alternate_neighbours), second_scorer, settings)
+        shifted = assess("\n\n".join(alternate_neighbours), human_neighbour_scorer, settings)
 
-        def spy_smooth(scores, smoothing_settings):
-            observed_calls.append((list(scores), smoothing_settings))
-            for item in scores:
-                self.assertIsInstance(item, float)
-                self.assertNotIsInstance(item, str)
-            return original_smooth(scores, smoothing_settings)
-
-        with patch.object(assessment_module, "smooth_scores", side_effect=spy_smooth):
-            first = assess("\n\n".join(PARAGRAPHS), first_scorer, settings)
-            second = assess("\n\n".join(alternate_neighbours), second_scorer, settings)
-
-        self.assertEqual(len(observed_calls), 2)
-        self.assertEqual(observed_calls[0][0], [0.99, 0.65, 0.99])
-        self.assertEqual(observed_calls[1][0], [0.99, 0.65, 0.99])
-        # Middle Paragraph Verdict and Confidence are identical despite completely different neighbour text.
+        # Scorer only ever sees individual Paragraphs, never concatenated neighbour context.
+        self.assertEqual(first_scorer.received_paragraphs, list(PARAGRAPHS))
+        self.assertEqual(second_scorer.received_paragraphs, list(alternate_neighbours))
+        # Completely different neighbour text with identical numeric scores yields identical output.
         self.assertEqual(first.blocks[1].verdict, second.blocks[1].verdict)
         self.assertAlmostEqual(first.blocks[1].confidence, second.blocks[1].confidence)
+        # Changing only the neighbours' numeric scores shifts the middle Verdict and Confidence.
+        self.assertEqual(first.blocks[1].verdict, "Claude")
+        self.assertEqual(shifted.blocks[1].verdict, "Human")
+        # Public smoothing API accepts only numeric scores, rejecting prose text.
+        with self.assertRaises((TypeError, ValueError)):
+            smooth_scores(["neighbour prose", "other prose"], SmoothingSettings(stay_probability=0.75))  # type: ignore[list-item]
 
     def test_fitted_smoothing_saves_reloads_and_preserves_old_decision_json_compatibility(self):
         data = dataset(essay_rows("t1", "train", 4, heading=False))

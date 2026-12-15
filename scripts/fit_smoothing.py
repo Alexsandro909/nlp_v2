@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from paragraph_provenance.assessment import DECISION_FILE, DecisionSettings  # noqa: E402
+from paragraph_provenance.assessment import DecisionSettings  # noqa: E402
 from paragraph_provenance.dataset import FrozenDataset  # noqa: E402
 from paragraph_provenance.evaluation import Breakdown, evaluate  # noqa: E402
 from paragraph_provenance.smoothing import DEFAULT_MAX_STAY, fit_smoothing  # noqa: E402
@@ -25,6 +25,7 @@ from paragraph_provenance.spliced import (  # noqa: E402
     build_spliced_documents, build_training_spliced_documents,
 )
 from paragraph_provenance.splits import EvalSet  # noqa: E402
+from scripts._artifacts import load_decision_settings  # noqa: E402
 
 
 def _serialize_breakdown(by_split: dict[EvalSet, Breakdown]) -> dict[str, dict]:
@@ -54,9 +55,7 @@ def _base_settings(output_dir: Path, name: str, comparison: dict | None) -> Deci
     if comparison and name in comparison.get("results", {}) and "band_settings" in comparison["results"][name]:
         base = DecisionSettings(**comparison["results"][name]["band_settings"])
         return replace(base, smoothing=None)
-    if name == "deberta" and (output_dir / "deberta" / DECISION_FILE).exists():
-        return replace(DecisionSettings.load(output_dir / "deberta"), smoothing=None)
-    return DecisionSettings()
+    return replace(load_decision_settings(output_dir, name, comparison), smoothing=None)
 
 
 def main() -> None:

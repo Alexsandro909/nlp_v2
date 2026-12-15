@@ -390,7 +390,10 @@ def fit_perplexity_ablation(
     texts = [row["text"] for row in train]
     raw = active_backend.binoculars_scores(texts)
     features = np.asarray(raw, dtype=np.float64).reshape(-1, 1)
-    classifier = LogisticRegression(max_iter=1000, random_state=settings.seed)
+    # Balance Human vs AI weights so 2:1 AI:Human Matched triplets do not bias P(AI) toward AI.
+    classifier = LogisticRegression(
+        class_weight="balanced", max_iter=1000, random_state=settings.seed,
+    )
     classifier.fit(features, is_ai)
     slope = float(classifier.coef_[0, 0])
     intercept = float(classifier.intercept_[0])
@@ -413,6 +416,3 @@ def fit_perplexity_ablation(
             "fitting_seconds": elapsed,
         })
     return scorer
-
-
-train_perplexity_ablation = fit_perplexity_ablation

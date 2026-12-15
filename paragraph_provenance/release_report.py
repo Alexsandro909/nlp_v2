@@ -362,14 +362,17 @@ def _rate_row(label: str, rate: Mapping[str, Any]) -> str:
 
 def _render_spliced_table(rows: Mapping[str, Mapping[str, Any]]) -> list[str]:
     lines = [
-        "| Slice | Documents | Paragraph macro-F1 | AI recall | Inconclusive | Doc FA (95% upper) | Stage 2 family | Own family |",
+        "Note: `Docs Flagged` is the Document-level False-accusation rate on `k=0` / `none` "
+        "(pure-Human Documents), and Document-level AI detection on slices containing AI Paragraphs.",
+        "",
+        "| Slice | Documents | Paragraph macro-F1 | AI recall | Inconclusive | Docs Flagged (95% upper) | Stage 2 family | Own family |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for key, item in rows.items():
-        doc_fa = f"{item['documents_flagged']}/{item['documents']} ({_pct(item['documents_flagged_upper_95'])})"
+        docs_flagged = f"{item['documents_flagged']}/{item['documents']} ({_pct(item['documents_flagged_upper_95'])})"
         lines.append(
             f"| `{key}` | {item['documents']} | {_f3(item['paragraph_macro_f1'])} | "
-            f"{_pct(item['ai_recall'])} | {_pct(item['inconclusive_rate'])} | {doc_fa} | "
+            f"{_pct(item['ai_recall'])} | {_pct(item['inconclusive_rate'])} | {docs_flagged} | "
             f"{_pct(item['document_family_correct'])} | {_pct(item['own_family_correct'])} |"
         )
     return lines
@@ -398,12 +401,30 @@ def render_release_report(payload: Mapping[str, Any]) -> str:
     ]
 
     if overall is not None:
+        icnale_l2 = rc.get("icnale_l2")
+        pool_icnale = (
+            ((payload.get("held_out_pool") or {}).get("report_false_accusations") or {}).get("corpus ICNALE")
+        )
+        l2_clause = ""
+        if icnale_l2 is not None:
+            l2_clause = (
+                f" Within the frozen `{rc['evaluation_set']}` slice alone, the Asian L2 subset is "
+                f"{icnale_l2['writer_accused']}/{icnale_l2['writer_trials']} writers "
+                f"(observed rate {_pct(icnale_l2['writer_rate'])}, 95% upper bound {_pct(icnale_l2['writer_upper_95'])})"
+            )
+            if pool_icnale is not None:
+                l2_clause += (
+                    f"; across the full held-out ICNALE report half (`scorer-comparison.json`), "
+                    f"False accusations are {pool_icnale['accused']}/{pool_icnale['writers']} writers "
+                    f"(95% upper bound **{_pct(pool_icnale['upper_95'])}**)"
+                )
+            l2_clause += "."
         lines.append(
             f"- **ICNALE Release Criterion (`{rc['evaluation_set']}`):** **{verdict_label}** — "
             f"{overall['writer_accused']}/{overall['writer_trials']} independent writers falsely accused "
             f"(observed rate {_pct(overall['writer_rate'])}, exact one-sided 95% Clopper–Pearson upper bound "
             f"**{_pct(overall['writer_upper_95'])}**; criterion requires ≥ {rc['min_writers']} independent writers, "
-            f"95% upper bound ≤ {_pct(rc['max_upper_95'])}, and strict ICNALE isolation)."
+            f"95% upper bound ≤ {_pct(rc['max_upper_95'])}, and strict ICNALE isolation).{l2_clause}"
         )
     else:
         lines.append(
@@ -552,10 +573,38 @@ def render_release_report(payload: Mapping[str, Any]) -> str:
     if overall is not None:
         lines.append(_rate_row("ICNALE (all writers)", overall))
     if rc.get("icnale_l2") is not None:
-        lines.append(_rate_row("ICNALE L2 writers", rc["icnale_l2"]))
+        lines.append(_rate_row("ICNALE Asian L2 writers", rc["icnale_l2"]))
     for group, rate in sorted(rc.get("native_controls", {}).items()):
-        lines.append(_rate_row(f"Native control (`{group}`)", rate))
+        if group == "non-ELL":
+            lines.append(_rate_row("PERSUADE non-ELL control (`non-ELL`, ADR-0004)", rate))
+        else:
+            lines.append(_rate_row(f"ICNALE native control (`{group}`)", rate))
     lines.append("")
+    if overall is not None and rc.get("icnale_l2") is not None:
+        icnale_l2 = rc["icnale_l2"]
+        pool_icnale = (
+            ((payload.get("held_out_pool") or {}).get("report_false_accusations") or {}).get("corpus ICNALE")
+        )
+        note = (
+            f"Note on ICNALE writer counts: on the frozen `{rc['evaluation_set']}` slice, all ICNALE "
+            f"writers total {overall['writer_accused']}/{overall['writer_trials']} "
+            f"(95% upper bound {_pct(overall['writer_upper_95'])}), while the Asian L2 subset alone "
+            f"(excluding ICNALE `ENS` controls) is {icnale_l2['writer_accused']}/{icnale_l2['writer_trials']} "
+            f"(95% upper bound {_pct(icnale_l2['writer_upper_95'])}"
+            + (
+                f", above 1.00% solely because {icnale_l2['writer_trials']} < 300 writers"
+                if icnale_l2["writer_accused"] == 0 and icnale_l2["writer_trials"] < rc["min_writers"]
+                else ""
+            )
+            + ")."
+        )
+        if pool_icnale is not None:
+            note += (
+                f" On the full held-out ICNALE report half (`scorer-comparison.json`, below), "
+                f"False accusations are {pool_icnale['accused']}/{pool_icnale['writers']} "
+                f"(95% upper bound {_pct(pool_icnale['upper_95'])})."
+            )
+        lines.extend([note, ""])
 
     if rc.get("icnale_by_country"):
         lines.extend([
@@ -610,9 +659,9 @@ def render_release_report(payload: Mapping[str, Any]) -> str:
     lines.extend([
         "## 6. Classification Performance: Macro-F1, Confound Margins, and Inconclusive Rates",
         "",
-        "### Operating-Point Evaluation (Saved Decision Settings)",
+        "### Operating-Point Evaluation (Saved Decision Settings; Confounds at Uncalibrated 0.5 Rule)",
         "",
-        "| Split / Slice | Macro-F1 | Best Confound (Operating) | Margin | Inconclusive Rate |",
+        "| Split / Slice | Macro-F1 | Best Confound (0.5) | Margin | Inconclusive Rate |",
         "| --- | ---: | ---: | ---: | ---: |",
     ])
     for split in evaluation.get("eval_sets", []):
@@ -738,7 +787,9 @@ def render_release_report(payload: Mapping[str, Any]) -> str:
             sp_w = (sm_art.get("spliced") or {}).get("with_smoothing", {})
             if sp_wo and sp_w:
                 lines.extend([
-                    "| Spliced Mix | AI Recall (Without → With) | Doc FA (Without → With) | Paragraph Macro-F1 (Without → With) |",
+                    "Note: `Docs Flagged` is Document-level False accusations on `none`, and Document-level AI detection on `some` and `all`.",
+                    "",
+                    "| Spliced Mix | AI Recall (Without → With) | Docs Flagged (Without → With) | Paragraph Macro-F1 (Without → With) |",
                     "| --- | ---: | ---: | ---: |",
                 ])
                 for mix in ("none", "some", "all"):
@@ -821,9 +872,10 @@ def render_release_report(payload: Mapping[str, Any]) -> str:
                 f"### Perplexity Ablation Comparison ({ablation_source})",
                 "",
                 "Perplexity is an evaluation-only ablation (excluded from `assess` and the reviewer app) "
-                "showing how perplexity-based detectors treat L2 writers compared to the main model.",
+                "showing how perplexity-based detectors treat L2 writers compared to the main model "
+                "(control cohort combines PERSUADE `non-ELL` per ADR-0004 and ICNALE `ENS`).",
                 "",
-                "| Split | Scorer | Macro-F1 | Confound Margin | Native Writer FA | L2 Writer FA | L2/Native Ratio |",
+                "| Split | Scorer | Macro-F1 | Confound Margin | Non-ELL / Control FA | L2 Writer FA | L2 / Control Ratio |",
                 "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
             ])
             for split, comp in ablation_map.items():

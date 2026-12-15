@@ -184,10 +184,8 @@ class PerplexityAblationSeamTests(unittest.TestCase):
         from paragraph_provenance.perplexity import (
             PerplexitySettings,
             fit_perplexity_ablation,
-            train_perplexity_ablation,
         )
 
-        self.assertIs(train_perplexity_ablation, fit_perplexity_ablation)
         dataset = build_dataset(self.corpora, self.generator, self.config)
         # Lower Binoculars ratio for AI text than Human text (matches Hans et al., 2024).
         ratios = {
@@ -207,6 +205,12 @@ class PerplexityAblationSeamTests(unittest.TestCase):
         self.assertLess(human_score.p_ai, ai_score.p_ai)
         self.assertEqual(human_score.p_claude_given_ai, 0.5)
         self.assertEqual(ai_score.p_claude_given_ai, 0.5)
+
+        # Balanced class weighting keeps the 0.5 decision boundary at the midpoint (0.85) despite
+        # 2:1 AI:Human Matched triplets in train.
+        backend.default = 0.85
+        midpoint = scorer.score(["__midpoint__"])[0]
+        self.assertAlmostEqual(midpoint.p_ai, 0.5, delta=0.05)
 
         # Excluded from assess.
         with self.assertRaisesRegex(ValueError, "evaluation only|cannot be used in assess"):

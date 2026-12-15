@@ -1,4 +1,5 @@
 import html as html_lib
+from html.parser import HTMLParser
 import os
 import pickle
 import tempfile
@@ -73,11 +74,47 @@ class RenderAssessmentTests(unittest.TestCase):
         self.assertRegex(html, r"(?i)too[- ]short")
         self.assertRegex(html, r"(?i)low[- ]confidence")
 
-        # Not-assessed block kinds and visibly distinct style class vs Inconclusive.
+        # Not-assessed block kinds and visibly distinct container styling vs Inconclusive.
         for kind in ("heading", "bullet item", "block quote", "reference entry"):
             self.assertIn(kind, html)
-        self.assertIn("pp-not-assessed", html)
-        self.assertIn("pp-verdict-inconclusive", html)
+
+        class _BlockCollector(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.depth = 0
+                self.current_class: str | None = None
+                self.current_depth: int | None = None
+                self.current_text: list[str] = []
+                self.blocks: list[tuple[str, str]] = []
+
+            def handle_starttag(self, tag, attrs):
+                self.depth += 1
+                attr_map = dict(attrs)
+                if tag == "div" and self.current_depth is None and "block" in attr_map.get("class", ""):
+                    if "header" not in attr_map.get("class", "") and "blocks" not in attr_map.get("class", ""):
+                        self.current_class = attr_map.get("class", "")
+                        self.current_depth = self.depth
+                        self.current_text = []
+
+            def handle_data(self, data):
+                if self.current_depth is not None:
+                    self.current_text.append(data)
+
+            def handle_endtag(self, tag):
+                if self.current_depth is not None and self.depth == self.current_depth:
+                    self.blocks.append((self.current_class or "", " ".join(self.current_text)))
+                    self.current_class = None
+                    self.current_depth = None
+                    self.current_text = []
+                self.depth -= 1
+
+        collector = _BlockCollector()
+        collector.feed(html)
+        not_assessed_classes = {cls for cls, text in collector.blocks if "Not assessed" in text}
+        inconclusive_classes = {cls for cls, text in collector.blocks if "Inconclusive" in text}
+        self.assertTrue(not_assessed_classes)
+        self.assertTrue(inconclusive_classes)
+        self.assertTrue(not_assessed_classes.isdisjoint(inconclusive_classes))
 
         # Fixed disclaimer from assess output is always shown.
         self.assertIn(assessment.disclaimer, html)
@@ -158,11 +195,12 @@ class ReviewerHandlerTests(unittest.TestCase):
                 ("prose-free paste", "# Title\n- item", None, r"(?i)no prose"),
                 ("empty submission", "   ", None, r"(?i)paste.*upload"),
             ]
-            for label, pasted, uploaded, pattern in cases:
-                with self.subTest(case=label):
+            for case_name, pasted, uploaded, pattern in cases:
+                with self.subTest(case=case_name):
                     html = review_document(pasted, uploaded, scorer, settings)
-                    self.assertIn("pp-error", html)
+                    self.assertIn('role="alert"', html)
                     self.assertRegex(html, pattern)
+                    self.assertNotIn("Confidence:", html)
                     self.assertIn(DISCLAIMER, html)
 
 

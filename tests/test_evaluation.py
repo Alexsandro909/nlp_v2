@@ -153,3 +153,27 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(rate.writer_rate, 1 / 299)
         self.assertEqual(rate.paragraph_rate, 1 / 300)
         self.assertAlmostEqual(rate.writer_upper_95, 0.01576678312761137, places=5)
+
+    def test_confounds_are_scored_at_uncalibrated_05_even_under_strict_operating_settings(self):
+        rows = (
+            human_row(0, "w0") | {"source": "Human", "text": " ".join(["human"] * 30)},
+            human_row(1, "w1") | {"source": "Claude", "text": " ".join(["claude"] * 30)},
+            human_row(2, "w2") | {"source": "ChatGPT", "text": " ".join(["chatgpt"] * 30)},
+        )
+        dataset = frozen(rows)
+        main = StubScorer({
+            rows[0]["text"]: ParagraphScore(0.01, 0.5),
+            rows[1]["text"]: ParagraphScore(0.9999, 0.99),
+            rows[2]["text"]: ParagraphScore(0.9999, 0.01),
+        })
+        # Confound predicts every Source right at moderate confidence (0.70), which would all turn
+        # Inconclusive if mistakenly scored with the main model's strict 0.99 threshold.
+        confound = StubScorer({
+            rows[0]["text"]: ParagraphScore(0.30, 0.5),
+            rows[1]["text"]: ParagraphScore(0.70, 0.80),
+            rows[2]["text"]: ParagraphScore(0.70, 0.20),
+        })
+        strict = DecisionSettings(ai_threshold=0.99, human_threshold=0.5, temperature=1.9, minimum_words=25)
+        report = evaluate(main, dataset, ("test",), strict, confounds={"register_readability": confound})
+        self.assertAlmostEqual(report.confound_macro_f1["test"]["register_readability"], 1.0)
+        self.assertAlmostEqual(report.margin_over_best_confound["test"], 0.0)

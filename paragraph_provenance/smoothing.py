@@ -4,7 +4,7 @@ Each Paragraph's calibrated Stage 1 probability P(AI) is adjusted using its neig
 only, never their text, so AI evidence cannot leak into a Human Paragraph through its wording.
 
 The model is a symmetric two-state hidden Markov model over the Document's Paragraph sequence:
-adjacent Paragraphs keep the same Source class (Human or AI) with probability `stay_probability`
+adjacent Paragraphs keep the same Stage 1 provenance (Human or AI) with probability `stay_probability`
 and switch with probability `1 - stay_probability`. Exact forward-backward inference gives:
 
 - A single-Paragraph Document is unchanged (stationary prior is 0.5 / 0.5).
@@ -32,7 +32,7 @@ DEFAULT_MAX_STAY = 0.80
 @dataclass(frozen=True)
 class SmoothingSettings:
     """Parameters for score-only neighbour smoothing."""
-    # Probability that an adjacent Paragraph belongs to the same Stage 1 class (Human or AI).
+    # Probability that an adjacent Paragraph shares the same Stage 1 provenance (Human or AI).
     stay_probability: float = 0.5
 
     def __post_init__(self) -> None:
@@ -81,15 +81,15 @@ def smooth_scores(p_ai: Sequence[float], settings: SmoothingSettings) -> list[fl
 
 def _sequence_nll(
     score_sequences: Sequence[Sequence[float]],
-    label_sequences: Sequence[Sequence[bool]],
+    is_ai_sequences: Sequence[Sequence[bool]],
     stay_probability: float,
 ) -> float:
     settings = SmoothingSettings(stay_probability=stay_probability)
     total = 0.0
     count = 0
-    for scores, labels in zip(score_sequences, label_sequences, strict=True):
+    for scores, is_ai_flags in zip(score_sequences, is_ai_sequences, strict=True):
         smoothed = smooth_scores(scores, settings)
-        for p, is_ai in zip(smoothed, labels, strict=True):
+        for p, is_ai in zip(smoothed, is_ai_flags, strict=True):
             q = min(max(p, _EPSILON), 1.0 - _EPSILON)
             total -= math.log(q if is_ai else 1.0 - q)
             count += 1
@@ -98,24 +98,24 @@ def _sequence_nll(
 
 def fit_smoothing_from_scores(
     score_sequences: Sequence[Sequence[float]],
-    label_sequences: Sequence[Sequence[bool]],
+    is_ai_sequences: Sequence[Sequence[bool]],
     *,
     max_stay: float = DEFAULT_MAX_STAY,
 ) -> SmoothingSettings:
     """Fit `stay_probability` by minimizing Stage 1 log loss on calibrated score sequences only."""
     if not 0.5 <= max_stay < 1.0:
         raise ValueError("max_stay must be at least 0.5 and below 1.")
-    if len(score_sequences) != len(label_sequences) or not score_sequences:
-        raise ValueError("Smoothing fitting needs at least one Document with matching labels.")
+    if len(score_sequences) != len(is_ai_sequences) or not score_sequences:
+        raise ValueError("Smoothing fitting needs at least one Document with matching Source flags.")
     has_human = False
     has_ai = False
     has_multi = False
-    for scores, labels in zip(score_sequences, label_sequences, strict=True):
-        if len(scores) != len(labels):
-            raise ValueError("Each Document must have one label per Paragraph score.")
+    for scores, is_ai_flags in zip(score_sequences, is_ai_sequences, strict=True):
+        if len(scores) != len(is_ai_flags):
+            raise ValueError("Each Document must have one Source flag per Paragraph score.")
         if len(scores) >= 2:
             has_multi = True
-        for is_ai in labels:
+        for is_ai in is_ai_flags:
             if is_ai:
                 has_ai = True
             else:
@@ -128,12 +128,12 @@ def fit_smoothing_from_scores(
         return SmoothingSettings(stay_probability=0.5)
 
     result = minimize_scalar(
-        lambda stay: _sequence_nll(score_sequences, label_sequences, float(stay)),
+        lambda stay: _sequence_nll(score_sequences, is_ai_sequences, float(stay)),
         bounds=(0.5, max_stay),
         method="bounded",
     )
     candidates = (0.5, float(result.x), max_stay)
-    best = min(candidates, key=lambda stay: _sequence_nll(score_sequences, label_sequences, stay))
+    best = min(candidates, key=lambda stay: _sequence_nll(score_sequences, is_ai_sequences, stay))
     return SmoothingSettings(stay_probability=best)
 
 
@@ -162,8 +162,8 @@ def fit_smoothing(
         [calibrated_by_text[block.text] for block in document.paragraphs]
         for document in documents
     ]
-    label_sequences = [
+    is_ai_sequences = [
         [block.truth != "Human" for block in document.paragraphs]
         for document in documents
     ]
-    return fit_smoothing_from_scores(score_sequences, label_sequences, max_stay=max_stay)
+    return fit_smoothing_from_scores(score_sequences, is_ai_sequences, max_stay=max_stay)

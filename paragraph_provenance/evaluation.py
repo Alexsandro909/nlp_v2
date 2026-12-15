@@ -2,6 +2,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
+from typing import Literal
 
 from scipy.stats import beta
 
@@ -33,6 +34,11 @@ class FalseAccusationRate:
 type Breakdown = dict[str, dict[str, FalseAccusationRate]]
 
 
+type FalseAccusationGapStatus = Literal[
+    "measured", "both-zero", "native-zero", "l2-zero", "missing-cohort",
+]
+
+
 @dataclass(frozen=True)
 class FalseAccusationGap:
     """Native-vs-L2 writer-level False-accusation comparison (ticket 17)."""
@@ -45,7 +51,7 @@ class FalseAccusationGap:
     # or either cohort is absent.
     l2_to_native_ratio: float | None
     rate_difference: float | None
-    status: str
+    status: FalseAccusationGapStatus
 
 
 @dataclass(frozen=True)
@@ -445,8 +451,11 @@ def evaluate(
             unsmoothed_macro_f1[split] = float(_macro_f1(rows, raw_verdicts))
             unsmoothed_inconclusive[split] = sum(v == "Inconclusive" for v in raw_verdicts) / len(rows)
             unsmoothed_false_accusations[split] = _breakdown(rows, raw_verdicts)
+        # Confound baselines are uncalibrated 3-way classifiers; score them under the standard
+        # uncalibrated 0.5 rule rather than the main model's calibrated abstention thresholds.
+        confound_settings = DecisionSettings()
         baseline_f1 = {
-            name: _macro_f1(rows, _verdicts(baseline, rows, unsmoothed_settings))
+            name: _macro_f1(rows, _verdicts(baseline, rows, confound_settings))
             for name, baseline in (confounds or {}).items()
         }
         best_baseline = max(baseline_f1.values()) if baseline_f1 else None

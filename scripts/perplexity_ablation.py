@@ -12,7 +12,6 @@ and the reviewer app.
 """
 import argparse
 import json
-import pickle
 import sys
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -21,43 +20,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from paragraph_provenance.assessment import DecisionSettings  # noqa: E402
-from paragraph_provenance.confounds import CONFOUND_NAMES, train_confounds  # noqa: E402
 from paragraph_provenance.dataset import FrozenDataset  # noqa: E402
 from paragraph_provenance.evaluation import evaluate  # noqa: E402
 from paragraph_provenance.perplexity import (  # noqa: E402
     ABLATION_FILE, PerplexityScorer, PerplexitySettings, fit_perplexity_ablation,
 )
 from paragraph_provenance.splits import EVAL_SLICES, SPLITS, EvalSet  # noqa: E402
-from paragraph_provenance.tfidf import train_tfidf  # noqa: E402
-
-
-def _load_confounds_and_tfidf(output_dir: Path, dataset: FrozenDataset):
-    models_path = output_dir / "models.pkl"
-    if models_path.exists():
-        with models_path.open("rb") as file:
-            saved = pickle.load(file)
-        if saved.get("dataset_hash") == dataset.input_hash:
-            scorers = saved["scorers"]
-            confounds = {name: scorers[name] for name in CONFOUND_NAMES}
-            return confounds, scorers["tfidf"]
-    return train_confounds(dataset), train_tfidf(dataset)
-
-
-def _load_main_scorer(
-    output_dir: Path, dataset: FrozenDataset, choice: str, tfidf, device: str | None,
-):
-    deberta_dir = output_dir / "deberta"
-    if choice in ("auto", "deberta") and (deberta_dir / "training.json").exists():
-        record = json.loads((deberta_dir / "training.json").read_text(encoding="utf-8"))
-        if record.get("dataset_hash") == dataset.input_hash:
-            from paragraph_provenance.deberta import DebertaScorer
-
-            return "deberta", DebertaScorer.load(deberta_dir, device=device)
-        if choice == "deberta":
-            raise SystemExit("Saved DeBERTa belongs to a different dataset.")
-    elif choice == "deberta":
-        raise SystemExit(f"No saved DeBERTa model found in {deberta_dir}.")
-    return "tfidf", tfidf
+from scripts._artifacts import load_confounds_and_tfidf, load_main_scorer  # noqa: E402
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -80,8 +49,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     dataset = FrozenDataset.load(args.output_dir)
-    confounds, tfidf = _load_confounds_and_tfidf(args.output_dir, dataset)
-    main_name, main_scorer = _load_main_scorer(
+    confounds, tfidf = load_confounds_and_tfidf(
+        args.output_dir, dataset, train_missing_confounds=True, train_missing_tfidf=True,
+    )
+    main_name, main_scorer, _ = load_main_scorer(
         args.output_dir, dataset, args.main_scorer, tfidf, args.device,
     )
 
